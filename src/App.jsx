@@ -168,7 +168,10 @@ function AssistantReply({ text, navigate }) {
 
 function Sidebar({ active, navigate, mobileOpen, closeMobile, unreadCount, user, onSignOut }) {
   const visibleNavItems = user.is_admin
-    ? [...navItems, { id: "admin", label: "Case management", icon: "file" }]
+    ? [
+        ...navItems.filter((item) => item.id !== "visa"),
+        { id: "admin", label: "Case management", icon: "file" },
+      ]
     : navItems;
   return (
     <>
@@ -229,29 +232,31 @@ function Header({ title, subtitle, onMenu, onNotify, showNotifications, user, on
       </div>
       <div className="topbar-actions">
         <span className="term-pill"><span /> Fall 2027</span>
-        <div className="notification-wrap">
-          <button className={`icon-button ${showNotifications ? "icon-button-active" : ""}`} aria-label={unreadVisaNotifications ? `Notifications, ${unreadVisaNotifications} unread` : "Notifications"} onClick={onNotify}>
-            <Icon name="bell" size={19} />{unreadVisaNotifications > 0 && <i />}
-          </button>
-          {showNotifications && (
-            <div className="notification-popover">
-              <strong>{unreadVisaNotifications ? `${unreadVisaNotifications} unread visa alert${unreadVisaNotifications === 1 ? "" : "s"}` : "Visa expiry alerts"}</strong>
-              {visaNotifications.length === 0 ? (
-                <p>No visa expiry alerts yet. Reminder alerts appear here based on your expiry date.</p>
-              ) : (
-                <div className="visa-notification-list">
-                  {visaNotifications.map((item) => (
-                    <article className={`visa-notification-item ${item.unread ? "visa-notification-unread" : ""}`} key={item.id}>
-                      <p>{item.body}</p>
-                      <small>{item.created_at ? new Date(item.created_at).toLocaleString() : ""}</small>
-                      {item.unread && <button type="button" onClick={() => onReadVisaNotification(item.id)}>Mark as read</button>}
-                    </article>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        {!user.is_admin && (
+          <div className="notification-wrap">
+            <button className={`icon-button ${showNotifications ? "icon-button-active" : ""}`} aria-label={unreadVisaNotifications ? `Notifications, ${unreadVisaNotifications} unread` : "Notifications"} onClick={onNotify}>
+              <Icon name="bell" size={19} />{unreadVisaNotifications > 0 && <i />}
+            </button>
+            {showNotifications && (
+              <div className="notification-popover">
+                <strong>{unreadVisaNotifications ? `${unreadVisaNotifications} unread visa alert${unreadVisaNotifications === 1 ? "" : "s"}` : "Visa expiry alerts"}</strong>
+                {visaNotifications.length === 0 ? (
+                  <p>No visa expiry alerts yet. Reminder alerts appear here based on your expiry date.</p>
+                ) : (
+                  <div className="visa-notification-list">
+                    {visaNotifications.map((item) => (
+                      <article className={`visa-notification-item ${item.unread ? "visa-notification-unread" : ""}`} key={item.id}>
+                        <p>{item.body}</p>
+                        <small>{item.created_at ? new Date(item.created_at).toLocaleString() : ""}</small>
+                        {item.unread && <button type="button" onClick={() => onReadVisaNotification(item.id)}>Mark as read</button>}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <button className="avatar-button" aria-label="Open profile settings" title="Profile settings" onClick={onProfile}>
           <UserAvatar user={user} className="top-avatar" />
         </button>
@@ -752,11 +757,130 @@ function Overview({ navigate, messages, openMessage, firstName, visaCase, visaPr
   );
 }
 
-function VisaPage({ navigate, visaCase, visaProfile, studentPayment, onUploadPaymentReceipt, onEditVisaProfile }) {
+function NewVisaProofUpload({ visaProfile, onSaveDetails, savingDetails, detailsError }) {
+  const [file, setFile] = useState(null);
+  const [visaStatus, setVisaStatus] = useState(visaProfile.visa_status);
+  const [immigrationStatusType, setImmigrationStatusType] = useState(visaProfile.immigration_status_type);
+  const [immigrationStatusOther, setImmigrationStatusOther] = useState(visaProfile.immigration_status_other);
+  const [expiryDate, setExpiryDate] = useState(visaProfile.visa_expiry_date);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [detailsNotice, setDetailsNotice] = useState("");
+
+  const submitProof = async (event) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    if (!file) {
+      setError("Choose the proof of your new visa or pass to upload.");
+      return;
+    }
+    if (file.size > maxDocumentSize) {
+      setError("Visa proof must be 8 MB or smaller.");
+      return;
+    }
+    const form = event.currentTarget;
+    setUploading(true);
+    try {
+      await uploadDocuments(newVisaProofCategory, [file]);
+      setFile(null);
+      form.reset();
+      setNotice("Your visa proof was sent to the immigration officer. Update your pass type and expiry date manually below.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const submitDetails = async (event) => {
+    event.preventDefault();
+    setDetailsNotice("");
+    const saved = await onSaveDetails({
+      visa_status: visaStatus,
+      immigration_status_type: immigrationStatusType,
+      immigration_status_other: immigrationStatusOther,
+      visa_expiry_date: expiryDate,
+      phone_number: visaProfile.phone_number,
+      notify_email: visaProfile.notify_email,
+      notify_sms: visaProfile.notify_sms,
+      notify_whatsapp: visaProfile.notify_whatsapp,
+    });
+    if (saved) setDetailsNotice("Your new pass details and expiry reminders have been saved.");
+  };
+
+  return (
+    <section className="card visa-proof-card">
+      <div className="section-heading">
+        <div><h2>New visa or pass details</h2><p>If your current pass has expired or your application is approved, upload proof for the officer and enter the new pass details below.</p></div>
+        <div className="detail-doc-icon"><Icon name="file" /></div>
+      </div>
+      <form className="document-upload-form" onSubmit={submitProof}>
+        <label htmlFor="new-visa-proof">Upload proof of your new visa or pass</label>
+        <input
+          id="new-visa-proof"
+          type="file"
+          accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+          onChange={(event) => {
+            setFile(event.target.files?.[0] || null);
+            setError("");
+            setNotice("");
+          }}
+        />
+        {file && <p className="document-upload-hint">{file.name} · {formatFileSize(file.size)}</p>}
+        <p className="document-upload-hint">The expiry date is not read from this file. Enter it manually in the form below.</p>
+        {error && <p className="signup-error" role="alert">{error}</p>}
+        {notice && <p className="signup-notice" role="status">{notice}</p>}
+        <button className="primary-button" type="submit" disabled={!file || uploading}>
+          {uploading ? "Uploading proof..." : "Upload visa proof"} <Icon name="arrow" size={16} />
+        </button>
+      </form>
+      <form className="document-upload-form visa-profile-form" onSubmit={submitDetails}>
+        <label htmlFor="new-pass-type">New pass type</label>
+        <select id="new-pass-type" required value={immigrationStatusType} onChange={(event) => setImmigrationStatusType(event.target.value)}>
+          {immigrationTypeChoices.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
+        </select>
+        {immigrationStatusType === "other" && (
+          <>
+            <label htmlFor="new-pass-type-other">Describe the new pass type</label>
+            <input id="new-pass-type-other" maxLength={120} required value={immigrationStatusOther} onChange={(event) => setImmigrationStatusOther(event.target.value)} />
+          </>
+        )}
+        <label htmlFor="new-pass-validity">New pass validity</label>
+        <select id="new-pass-validity" required value={visaStatus} onChange={(event) => setVisaStatus(event.target.value)}>
+          <option value="active">Still active</option>
+          <option value="expired">Expired</option>
+        </select>
+        <label htmlFor="new-pass-expiry-date">New pass expiry date</label>
+        <input id="new-pass-expiry-date" type="date" required value={expiryDate} onChange={(event) => setExpiryDate(event.target.value)} />
+        {detailsError && <p className="signup-error" role="alert">{detailsError}</p>}
+        {detailsNotice && <p className="signup-notice" role="status">{detailsNotice}</p>}
+        <button className="primary-button" type="submit" disabled={savingDetails}>
+          {savingDetails ? "Saving new pass details..." : "Save new pass details"} <Icon name="check" size={16} />
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function VisaPage({ navigate, visaCase, visaProfile, studentPayment, onUploadPaymentReceipt, onSaveVisaProfile, savingVisaProfile, visaProfileError, onEditVisaProfile }) {
+  const [updateToolsEnabled] = useState(
+    () => visaCase?.status === "approved" || visaProfile?.visa_status === "expired"
+  );
+  const canUpdateVisaDetails = updateToolsEnabled || visaCase?.status === "approved" || visaProfile?.visa_status === "expired";
   return (
     <div className="inner-page">
       <div className="page-intro"><div className="eyebrow">IMMIGRATION UPDATES</div><h2>Your visa tracker</h2><p>Follow your Kenya immigration application and read the latest update from your immigration officer.</p></div>
       <VisaExpiryBanner profile={visaProfile} />
+      {canUpdateVisaDetails && (
+        <NewVisaProofUpload
+          visaProfile={visaProfile}
+          onSaveDetails={onSaveVisaProfile}
+          savingDetails={savingVisaProfile}
+          detailsError={visaProfileError}
+        />
+      )}
       <StudentPaymentPanel status={visaCase?.status} payment={studentPayment} onUploadReceipt={onUploadPaymentReceipt} />
       <VisaSummary navigate={navigate} visaCase={visaCase} />
       <div className="visa-detail-grid">
@@ -772,7 +896,9 @@ function VisaPage({ navigate, visaCase, visaProfile, studentPayment, onUploadPay
             <div><span>Current status</span><strong>{visaCaseStatusLabel(visaCase?.status)}</strong></div>
             <div><span>Reference number</span><strong>{visaCase?.application_reference || "Not assigned"}</strong></div>
           </div>
-          <button className="document-download visa-profile-edit" type="button" onClick={onEditVisaProfile}>Update visa details</button>
+          {canUpdateVisaDetails && (
+            <button className="document-download visa-profile-edit" type="button" onClick={onEditVisaProfile}>Manage visa and reminder settings</button>
+          )}
           <div className="help-note"><Icon name="file" size={16} /><p>Need to send immigration paperwork? <button onClick={() => navigate("documents")}>Upload documents</button></p></div>
         </section>
       </div>
@@ -815,7 +941,7 @@ function VisaProfileForm({ user, initialProfile, availableChannels, saving, erro
         <h1>{initialProfile ? "Update visa details" : "Tell us about your visa"}</h1>
         <p className="signup-intro">
           {initialProfile
-            ? "Keep your current immigration status, expiry date, and notification preferences up to date."
+            ? "If your current pass has expired or your visa application is approved, enter the new pass details and expiry date manually. You do not need to upload proof for the date to be saved."
             : `Before continuing, ${user.name}, tell us your current pass type and whether it is active or expired.`}
         </p>
         <form className="signup-form visa-profile-form" onSubmit={submit}>
@@ -830,12 +956,12 @@ function VisaProfileForm({ user, initialProfile, availableChannels, saving, erro
               <input id="immigration-status-other" maxLength={120} required value={immigrationStatusOther} onChange={(event) => setImmigrationStatusOther(event.target.value)} />
             </>
           )}
-          <label htmlFor="visa-validity-status">Current pass validity</label>
+          <label htmlFor="visa-validity-status">{initialProfile ? "New pass validity" : "Current pass validity"}</label>
           <select id="visa-validity-status" value={visaStatus} onChange={(event) => setVisaStatus(event.target.value)}>
             <option value="active">Still active</option>
             <option value="expired">Expired</option>
           </select>
-          <label htmlFor="visa-expiry-date">Pass expiry date</label>
+          <label htmlFor="visa-expiry-date">{initialProfile ? "New pass expiry date" : "Pass expiry date"}</label>
           <input id="visa-expiry-date" type="date" required value={expiryDate} onChange={(event) => setExpiryDate(event.target.value)} />
           <fieldset className="visa-notification-preferences">
             <legend>How should we remind you?</legend>
@@ -922,6 +1048,7 @@ const studentPassChecklist = [
   "For minors who are not boarders: parent's Kenya residence permit",
   "Official student pass checklist copy",
 ];
+const newVisaProofCategory = "Proof of new visa/pass (student upload)";
 const maxDocumentSize = 8 * 1024 * 1024;
 const maxDocumentCount = 5;
 
@@ -1126,6 +1253,7 @@ function AdminCasesPage() {
   const [thread, setThread] = useState([]);
   const [messageDraft, setMessageDraft] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshingCases, setRefreshingCases] = useState(false);
   const [threadLoading, setThreadLoading] = useState(false);
   const [savingCase, setSavingCase] = useState(false);
   const [savingReview, setSavingReview] = useState(false);
@@ -1142,6 +1270,17 @@ function AdminCasesPage() {
       ? current
       : result[0]?.user_id ?? null);
     return result;
+  };
+  const refreshCases = async () => {
+    setError("");
+    setRefreshingCases(true);
+    try {
+      await loadCases();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setRefreshingCases(false);
+    }
   };
   const loadThread = async (userId) => {
     const result = await getAdminCaseMessages(userId);
@@ -1380,6 +1519,21 @@ function AdminCasesPage() {
           </aside>
           {selectedCase && (
             <div className="admin-case-content">
+              {selectedCase.student_visa_details && (
+                <section className="card admin-review-card">
+                  <div className="section-heading">
+                    <div><h2>Student-reported visa details</h2><p>The student-entered details for their current pass.</p></div>
+                    <span className="review-status">
+                      {selectedCase.student_visa_details.visa_status === "expired" ? "Expired" : "Active"}
+                    </span>
+                  </div>
+                  <div className="detail-rows">
+                    <div><span>Pass type</span><strong>{immigrationTypeLabel(selectedCase.student_visa_details.immigration_status_type, selectedCase.student_visa_details.immigration_status_other)}</strong></div>
+                    <div><span>Expiry date</span><strong>{selectedCase.student_visa_details.visa_expiry_date}</strong></div>
+                  </div>
+                  <p className="document-upload-hint">The student’s proof of the new visa or pass is listed under Student documents.</p>
+                </section>
+              )}
               <section className="card admin-review-card">
                 <div className="section-heading">
                   <div><h2>{selectedCase.user_name}</h2><p>{selectedCase.user_email} · {selectedCase.documents.length} uploaded file{selectedCase.documents.length === 1 ? "" : "s"}</p></div>
@@ -1463,15 +1617,26 @@ function AdminCasesPage() {
                   </form>
                 </section>
               )}
-
               <section className="card admin-review-card">
-                <div className="section-heading"><div><h2>Student documents</h2><p>Download each private file for manual eCitizen submission.</p></div><span className="small-count">{selectedCase.documents.length}</span></div>
+                <div className="section-heading">
+                  <div><h2>Student documents</h2><p>Review and download student files. Refresh to see the latest proof and pass details.</p></div>
+                  <div className="title-with-count">
+                    <button className="document-download" type="button" onClick={refreshCases} disabled={refreshingCases}>
+                      {refreshingCases ? "Refreshing..." : "Refresh files"}
+                    </button>
+                    <span className="small-count">{selectedCase.documents.length}</span>
+                  </div>
+                </div>
                 {selectedCase.documents.length === 0 ? <p className="document-empty">This student has not uploaded any files.</p> : (
                   <div className="admin-document-list">
                     {selectedCase.documents.map((document) => (
                       <article className="document-item" key={document.id}>
                         <div className="detail-doc-icon"><Icon name="file" /></div>
-                        <div className="document-item-info"><strong>{document.filename}</strong><span>{document.category} · {formatFileSize(document.file_size)}</span></div>
+                        <div className="document-item-info">
+                          <strong>{document.filename}</strong>
+                          <span>{document.category} · {formatFileSize(document.file_size)}</span>
+                          {document.uploaded_at && <small>Uploaded {new Date(document.uploaded_at).toLocaleString()}</small>}
+                        </div>
                         <a className="document-download" href={getAdminDocumentDownloadUrl(document.id)}>Download</a>
                       </article>
                     ))}
@@ -1931,8 +2096,10 @@ export default function App() {
       setVisaProfileEditing(false);
       setVisaNotifications(await getStudentVisaNotifications());
       setDbError("");
+      return true;
     } catch (error) {
       setVisaProfileError(error.message);
+      return false;
     } finally {
       setSavingVisaProfile(false);
     }
@@ -2046,6 +2213,7 @@ export default function App() {
 
   const firstName = firstNameFor(user.name);
   const navigate = (section) => {
+    if (user.is_admin && section === "visa") return;
     setActive(section);
     setMobileOpen(false);
     setShowNotifications(false);
@@ -2079,7 +2247,7 @@ export default function App() {
         <div className={`page-content page-${active}`}>
           {dbError && <div className="db-error db-error-banner" role="alert"><strong>Database unavailable:</strong> {dbError}</div>}
           {active === "overview" && <Overview navigate={navigate} messages={messages} openMessage={openMessage} firstName={firstName} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} />}
-          {active === "visa" && <VisaPage navigate={navigate} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} onEditVisaProfile={() => setVisaProfileEditing(true)} />}
+          {active === "visa" && !user.is_admin && <VisaPage navigate={navigate} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} onSaveVisaProfile={submitVisaProfile} savingVisaProfile={savingVisaProfile} visaProfileError={visaProfileError} onEditVisaProfile={() => setVisaProfileEditing(true)} />}
           {active === "documents" && <DocumentsPage onVisaCaseUpdate={setVisaCase} />}
           {active === "admin" && user.is_admin && <AdminCasesPage />}
           {active === "messages" && <MessagesPage messages={messages} setMessages={setMessages} user={user} />}

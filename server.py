@@ -90,7 +90,9 @@ DOCUMENT_CATEGORIES = {
     "Official student pass checklist",
     "Other immigration form",
     "Other supporting document",
+    "Proof of new visa/pass (student upload)",
 }
+NEW_VISA_PROOF_CATEGORY = "Proof of new visa/pass (student upload)"
 
 
 def connect_legacy_db():
@@ -1536,9 +1538,17 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                                            '%Y-%m-%dT%H:%i:%sZ')
                                    AS receipt_uploaded_at,
                                (receipt.uploaded_at < payment.updated_at)
-                                   AS receipt_needs_reupload
+                                   AS receipt_needs_reupload,
+                               student_visa.visa_expiry_date
+                                   AS student_visa_expiry_date,
+                               student_visa.immigration_status_type
+                                   AS student_visa_status_type,
+                               student_visa.immigration_status_other
+                                   AS student_visa_status_other
                         FROM users u
                         LEFT JOIN orbit_visa_cases c ON c.user_id = u.id
+                        LEFT JOIN orbit_student_visa_profiles student_visa
+                            ON student_visa.user_id = u.id
                         LEFT JOIN users case_admin ON case_admin.id = c.updated_by
                         LEFT JOIN orbit_document_reviews r ON r.user_id = u.id
                         LEFT JOIN users reviewer ON reviewer.id = r.reviewer_id
@@ -1589,6 +1599,20 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     "status_note": row["status_note"],
                     "updated_at": row["updated_at"],
                     "updated_by": row["updated_by"],
+                    "student_visa_details": (
+                        {
+                            "immigration_status_type": row["student_visa_status_type"],
+                            "immigration_status_other": row["student_visa_status_other"] or "",
+                            "visa_expiry_date": row["student_visa_expiry_date"].isoformat(),
+                            "visa_status": (
+                                "expired"
+                                if row["student_visa_expiry_date"] < kenya_today()
+                                else "active"
+                            ),
+                        }
+                        if row["student_visa_expiry_date"]
+                        else None
+                    ),
                     "document_review": {
                         "status": row["review_status"],
                         "feedback": row["review_feedback"],
@@ -2078,6 +2102,38 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             with connect_auth_db() as db:
                 db.begin()
                 with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT visa_expiry_date
+                        FROM orbit_student_visa_profiles
+                        WHERE user_id = %s
+                        """,
+                        (user["id"],),
+                    )
+                    existing_profile = cursor.fetchone()
+                    if existing_profile:
+                        cursor.execute(
+                            """
+                            SELECT status
+                            FROM orbit_visa_cases
+                            WHERE user_id = %s
+                            """,
+                            (user["id"],),
+                        )
+                        visa_case = cursor.fetchone()
+                        visa_expired = (
+                            existing_profile["visa_expiry_date"] < kenya_today()
+                        )
+                        if (
+                            not visa_expired
+                            and (not visa_case or visa_case["status"] != "approved")
+                        ):
+                            db.rollback()
+                            self.send_json(
+                                403,
+                                {"error": "Update visa details after your pass expires or your application is approved"},
+                            )
+                            return
                     cursor.execute(
                         """
                         INSERT INTO orbit_student_visa_profiles
@@ -2784,11 +2840,52 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             except UploadValidationError as error:
                 self.send_json(400, {"error": str(error)})
                 return
+            if category == NEW_VISA_PROOF_CATEGORY and user["is_admin"]:
+                self.send_json(403, {"error": "Only students can upload new visa proof"})
+                return
+            if category == NEW_VISA_PROOF_CATEGORY and len(files) != 1:
+                self.send_json(400, {"error": "Upload one proof file at a time"})
+                return
 
             created = []
             with connect_auth_db() as db:
                 db.begin()
                 with db.cursor() as cursor:
+                    if category == NEW_VISA_PROOF_CATEGORY:
+                        cursor.execute(
+                            """
+                            SELECT visa_expiry_date
+                            FROM orbit_student_visa_profiles
+                            WHERE user_id = %s
+                            FOR UPDATE
+                            """,
+                            (user["id"],),
+                        )
+                        student_profile = cursor.fetchone()
+                        cursor.execute(
+                            """
+                            SELECT status
+                            FROM orbit_visa_cases
+                            WHERE user_id = %s
+                            FOR UPDATE
+                            """,
+                            (user["id"],),
+                        )
+                        visa_case = cursor.fetchone()
+                        visa_expired = (
+                            student_profile
+                            and student_profile["visa_expiry_date"] < kenya_today()
+                        )
+                        application_approved = (
+                            visa_case and visa_case["status"] == "approved"
+                        )
+                        if not visa_expired and not application_approved:
+                            db.rollback()
+                            self.send_json(
+                                403,
+                                {"error": "Upload new visa proof after your pass expires or your application is approved"},
+                            )
+                            return
                     for uploaded_file in files:
                         cursor.execute(
                             """
@@ -2814,28 +2911,30 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                                 "file_size": uploaded_file["file_size"],
                             }
                         )
-                    cursor.execute(
-                        """
-                        INSERT INTO orbit_document_reviews
-                            (user_id, status, feedback, reviewer_id, reviewed_at)
-                        VALUES (%s, 'pending', NULL, NULL, NULL)
-                        ON DUPLICATE KEY UPDATE
-                            status = 'pending', feedback = NULL,
-                            reviewer_id = NULL, reviewed_at = NULL
-                        """,
-                        (user["id"],),
-                    )
-                    cursor.execute(
-                        """
-                        UPDATE orbit_visa_cases
-                        SET status = 'documents_pending',
-                            status_note = 'Additional files received and waiting for review.',
-                            updated_by = NULL,
-                            updated_at = UTC_TIMESTAMP()
-                        WHERE user_id = %s AND status = 'action_required'
-                        """,
-                        (user["id"],),
-                    )
+                    if category != NEW_VISA_PROOF_CATEGORY:
+                        cursor.execute(
+                            """
+                            INSERT INTO orbit_document_reviews
+                                (user_id, status, feedback, reviewer_id, reviewed_at)
+                            VALUES (%s, 'pending', NULL, NULL, NULL)
+                            ON DUPLICATE KEY UPDATE
+                                status = 'pending', feedback = NULL,
+                                reviewer_id = NULL, reviewed_at = NULL
+                            """,
+                            (user["id"],),
+                        )
+                    if category != NEW_VISA_PROOF_CATEGORY:
+                        cursor.execute(
+                            """
+                            UPDATE orbit_visa_cases
+                            SET status = 'documents_pending',
+                                status_note = 'Additional files received and waiting for review.',
+                                updated_by = NULL,
+                                updated_at = UTC_TIMESTAMP()
+                            WHERE user_id = %s AND status = 'action_required'
+                            """,
+                            (user["id"],),
+                        )
                 db.commit()
             self.send_json(201, {"documents": created})
             return
