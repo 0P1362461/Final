@@ -1,0 +1,41 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Orbit: database API",
+      "type": "shell",
+      "command": "python3 server.py",
+      "isBackground": true,
+      "problemMatcher": [],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:HOME}/.local/node-v22.14.0-darwin-x64/bin:${env:PATH}",
+          "ORBIT_ADMIN_EMAILS": "davidnvunabandi@icould.com"
+        }
+      }
+    },
+    {
+      "label": "Orbit: frontend",
+      "type": "shell",
+      "command": "npm run dev",
+      "isBackground": true,
+      "problemMatcher": [],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:HOME}/.local/node-v22.14.0-darwin-x64/bin:${env:PATH}"
+        }
+      }
+    },
+    {
+      "label": "Orbit: both servers",
+      "dependsOn": [
+        "Orbit: database API",
+        "Orbit: frontend"
+      ],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    }
+  ]
+}

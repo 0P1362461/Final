@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Orbit: Start app",
+      "type": "chrome",
+      "request": "launch",
+      "preLaunchTask": "Orbit: both servers",
+      "url": "http://127.0.0.1:5173",
+      "webRoot": "${workspaceFolder}",
+      "serverReadyAction": {
+        "pattern": "Local:",
+        "uriFormat": "http://127.0.0.1:5173",
+        "action": "openExternally"
+      }
+    }
+  ]
+}
