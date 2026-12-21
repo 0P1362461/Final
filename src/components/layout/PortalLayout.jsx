@@ -5,8 +5,12 @@ import { navItems } from "../../constants";
 export function Sidebar({ active, navigate, mobileOpen, closeMobile, unreadCount, user, onSignOut }) {
   const visibleNavItems = user.is_admin
     ? [
-        ...navItems.filter((item) => item.id !== "visa"),
-        { id: "admin", label: "Case management", icon: "file" },
+        ...navItems.filter((item) => item.id !== "visa"
+          && (!user.is_system_admin || (item.id !== "documents" && item.id !== "messages"))),
+        ...(!user.is_system_admin ? [{ id: "admin", label: "Case management", icon: "file" }] : []),
+        ...(user.is_system_admin
+          ? [{ id: "access", label: "User access", icon: "profile" }]
+          : []),
       ]
     : navItems;
   return (
@@ -18,7 +22,9 @@ export function Sidebar({ active, navigate, mobileOpen, closeMobile, unreadCount
           <span>orbit<span className="brand-period">.</span></span>
           <button className="mobile-close" aria-label="Close navigation" onClick={closeMobile}><Icon name="close" /></button>
         </div>
-        <div className="workspace-label">{user.is_admin ? "IMMIGRATION OFFICER WORKSPACE" : "STUDENT PORTAL"}</div>
+        <div className="workspace-label">
+          {user.is_system_admin ? "ADMIN WORKSPACE" : user.is_admin ? "IMMIGRATION OFFICER WORKSPACE" : "STUDENT PORTAL"}
+        </div>
         <nav className="main-nav" aria-label="Main navigation">
           {visibleNavItems.map((item) => (
             <button
@@ -33,12 +39,14 @@ export function Sidebar({ active, navigate, mobileOpen, closeMobile, unreadCount
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="advisor-card">
-            <div className="advisor-orbit"><Icon name="spark" size={17} /></div>
-            <strong>Here for your journey</strong>
-            <p>Your international student team is just a message away.</p>
-            <button onClick={() => navigate("messages")}>Contact support <Icon name="arrow" size={14} /></button>
-          </div>
+          {!user.is_system_admin && (
+            <div className="advisor-card">
+              <div className="advisor-orbit"><Icon name="spark" size={17} /></div>
+              <strong>Here for your journey</strong>
+              <p>Your international student team is just a message away.</p>
+              <button onClick={() => navigate("messages")}>Contact support <Icon name="arrow" size={14} /></button>
+            </div>
+          )}
           <div className="profile-footer">
             <button className="profile-button" onClick={() => navigate("profile")} aria-label={`Open profile settings for ${user.name}`}>
               <UserAvatar user={user} />
@@ -62,7 +70,7 @@ export function Header({ title, subtitle, onMenu, onNotify, showNotifications, u
       <div className="page-heading">
         <h1>{title}</h1>
         <span className={`account-role-badge ${user.is_admin ? "account-role-officer" : "account-role-student"}`}>
-          {user.is_admin ? "IMMIGRATION OFFICER" : "STUDENT"}
+          {user.is_system_admin ? "ADMIN" : user.is_admin ? "IMMIGRATION OFFICER" : "STUDENT"}
         </span>
         {subtitle && <p>{subtitle}</p>}
       </div>

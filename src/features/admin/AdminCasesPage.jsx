@@ -5,8 +5,11 @@ import {
   getAdminDocumentDownloadUrl,
   getAdminDocumentSubmissionReport,
   getAdminPaymentReceiptDownloadUrl,
+  getMessageAttachmentDownloadUrl,
+  getMessageThread,
+  getMessages,
   reviewDocumentSet,
-  sendAdminCaseMessage,
+  sendMessage,
   updateAdminCase,
   uploadAdminPaymentInstructions,
 } from "../../api";
@@ -19,7 +22,7 @@ import {
   formatFileSize,
 } from "../../utils";
 
-export function AdminCasesPage() {
+export function AdminCasesPage({ setMessages }) {
   const [cases, setCases] = useState([]);
   const [reportFrom, setReportFrom] = useState(() => {
     const date = new Date();
@@ -43,6 +46,7 @@ export function AdminCasesPage() {
   const [paymentFile, setPaymentFile] = useState(null);
   const [thread, setThread] = useState([]);
   const [messageDraft, setMessageDraft] = useState("");
+  const [messageAttachment, setMessageAttachment] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshingCases, setRefreshingCases] = useState(false);
   const [threadLoading, setThreadLoading] = useState(false);
@@ -73,9 +77,19 @@ export function AdminCasesPage() {
       setRefreshingCases(false);
     }
   };
-  const loadThread = async (userId) => {
-    const result = await getAdminCaseMessages(userId);
-    setThread(result);
+  const loadThread = async (caseItem) => {
+    const [legacyMessages, directThread] = await Promise.all([
+      getAdminCaseMessages(caseItem.user_id),
+      getMessageThread(caseItem.user_email),
+    ]);
+    setThread([
+      ...legacyMessages.map((message) => ({ ...message, id: `case-${message.id}` })),
+      ...directThread.messages.map((message) => ({ ...message, id: `direct-${message.id}` })),
+    ].sort((first, second) => first.created_at.localeCompare(second.created_at)));
+    setCases((current) => current.map((item) => (
+      item.user_id === caseItem.user_id ? { ...item, unread_messages: 0 } : item
+    )));
+    setMessages(await getMessages());
   };
 
   const generateSubmissionReport = async (event) => {
@@ -133,8 +147,9 @@ export function AdminCasesPage() {
     setReviewDraft(selectedCase.document_review.feedback || "");
     setPaymentGuidance(selectedCase.payment_instructions?.guidance || "");
     setPaymentFile(null);
+    setMessageAttachment(null);
     setThreadLoading(true);
-    loadThread(selectedCase.user_id)
+    loadThread(selectedCase)
       .catch((requestError) => setError(requestError.message))
       .finally(() => setThreadLoading(false));
   }, [selectedUserId]);
@@ -153,7 +168,7 @@ export function AdminCasesPage() {
       setReviewDraft(refreshed.document_review.feedback || "");
       setPaymentGuidance(refreshed.payment_instructions?.guidance || "");
       setPaymentFile(null);
-      await loadThread(refreshed.user_id);
+      await loadThread(refreshed);
     }
   };
 
@@ -232,19 +247,33 @@ export function AdminCasesPage() {
 
   const sendReply = async (event) => {
     event.preventDefault();
-    if (!selectedCase || !messageDraft.trim()) return;
+    if (!selectedCase || (!messageDraft.trim() && !messageAttachment)) return;
     setError("");
     setSendingMessage(true);
+    const form = event.currentTarget;
     try {
-      await sendAdminCaseMessage(selectedCase.user_id, messageDraft);
+      await sendMessage(selectedCase.user_email, messageDraft, messageAttachment);
       setMessageDraft("");
-      await loadThread(selectedCase.user_id);
+      setMessageAttachment(null);
+      form.reset();
+      await loadThread(selectedCase);
       await loadCases();
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setSendingMessage(false);
     }
+  };
+  const chooseMessageAttachment = (event) => {
+    const file = event.target.files?.[0] || null;
+    setError("");
+    if (file && file.size > maxDocumentSize) {
+      setError("Message attachments must be 8 MB or smaller.");
+      event.target.value = "";
+      setMessageAttachment(null);
+      return;
+    }
+    setMessageAttachment(file);
   };
 
   return (
@@ -449,16 +478,25 @@ export function AdminCasesPage() {
                 <div className="section-heading"><div><h2>Private conversation</h2><p>Student concerns and officer replies are visible only to this student and authorized officers.</p></div></div>
                 <div className="case-chat-thread" aria-live="polite">
                   {threadLoading ? <p className="document-empty">Loading conversation...</p> : thread.length === 0 ? <p className="document-empty">No messages yet. Send the first case update below.</p> : thread.map((message) => (
-                    <article className={`case-chat-message ${message.sender_role === "admin" ? "case-chat-outbound" : ""}`} key={message.id}>
+                    <article className={`case-chat-message ${message.is_mine || message.sender_role === "admin" ? "case-chat-outbound" : ""}`} key={message.id}>
                       <div className="message-sender-line"><strong>{message.sender}</strong><span>{message.date}</span></div>
-                      <p>{message.body}</p>
+                      {message.body && <p>{message.body}</p>}
+                      {message.attachment && (
+                        <a className="message-attachment" href={getMessageAttachmentDownloadUrl(message.attachment.id)}>
+                          <Icon name="file" size={14} />
+                          {message.attachment.filename} · {formatFileSize(message.attachment.file_size)}
+                        </a>
+                      )}
                     </article>
                   ))}
                 </div>
                 <form className="case-chat-compose" onSubmit={sendReply}>
                   <label className="review-feedback-label" htmlFor="officer-message">Reply or send an application update</label>
                   <textarea id="officer-message" maxLength={4000} value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} placeholder="Write a private message to this student." />
-                  <button className="primary-button" type="submit" disabled={sendingMessage || !messageDraft.trim()}>{sendingMessage ? "Sending..." : "Send update"} <Icon name="send" size={15} /></button>
+                  <label className="review-feedback-label" htmlFor="officer-message-attachment">Attach a PDF, PNG, or JPEG (up to 8 MB)</label>
+                  <input id="officer-message-attachment" className="private-message-file" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" onChange={chooseMessageAttachment} />
+                  {messageAttachment && <small>{messageAttachment.name} · {formatFileSize(messageAttachment.size)}</small>}
+                  <button className="primary-button" type="submit" disabled={sendingMessage || (!messageDraft.trim() && !messageAttachment)}>{sendingMessage ? "Sending..." : "Send update"} <Icon name="send" size={15} /></button>
                 </form>
               </section>
             </div>

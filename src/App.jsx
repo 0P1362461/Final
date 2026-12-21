@@ -6,7 +6,6 @@ import {
   getStudentVisaNotifications,
   getStudentVisaProfile,
   getVisaCase,
-  markMessageRead,
   markStudentVisaNotificationRead,
   saveStudentVisaProfile,
   uploadStudentPaymentReceipt,
@@ -19,6 +18,7 @@ import { ProfilePage } from "./features/account/ProfilePage";
 import { VisaProfileForm, Overview, VisaPage } from "./features/visa/VisaPages";
 import { DocumentsPage } from "./features/documents/DocumentsPage";
 import { AdminCasesPage } from "./features/admin/AdminCasesPage";
+import { AdminUserAccessPage } from "./features/admin/AdminUserAccessPage";
 import { MessagesPage } from "./features/messages/MessagesPage";
 import { AssistantPage } from "./features/assistant/AssistantPages";
 import { SignupPage, SigninPage } from "./features/auth/AuthPages";
@@ -33,7 +33,6 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState("");
   const [signupEmail, setSignupEmail] = useState("");
-  const [signinRole, setSigninRole] = useState("student");
   const [signinNotice, setSigninNotice] = useState("");
   const [user, setUser] = useState(null);
   const [active, setActive] = useState("overview");
@@ -75,7 +74,7 @@ export default function App() {
       .then(async (sessionUser) => {
         if (!activeEffect) return;
         setUser(sessionUser);
-        setActive(sessionUser?.is_admin ? "admin" : "overview");
+        setActive(sessionUser?.is_system_admin ? "access" : sessionUser?.is_admin ? "admin" : "overview");
         const path = window.location.pathname;
         if (sessionUser) {
           if (path === "/signup") {
@@ -85,16 +84,17 @@ export default function App() {
           setAuthPage(null);
           if (path !== "/") window.history.replaceState({}, "", "/");
           try {
-            const [currentMessages, currentVisaCase] = await Promise.all([getMessages(), getVisaCase()]);
+            const currentMessages = await getMessages();
             setMessages(currentMessages);
-            setVisaCase(currentVisaCase);
             if (sessionUser.is_admin) {
+              setVisaCase(null);
               setVisaProfile(null);
               setVisaProfileLoaded(true);
               setVisaNotifications([]);
               setStudentPayment(null);
             } else {
               try {
+                setVisaCase(await getVisaCase());
                 await loadStudentVisaData();
               } catch (error) {
                 setVisaProfileError(error.message);
@@ -146,17 +146,18 @@ export default function App() {
   };
   const finishSignup = (account) => {
     setSignupEmail(account.email);
-    setSigninRole(account.is_admin ? "officer" : "student");
     setSigninNotice(
-      account.is_admin
-        ? "Immigration officer account created. Sign in as Immigration officer with your new password."
-        : "Student account created. Sign in with your new email and password."
+      account.access_status === "pending"
+        ? "Your officer access request was sent to the Admin. You can sign in after it is approved."
+        : account.role === "admin"
+          ? "Admin account created. Sign in to continue."
+          : "Student account created. Sign in to continue."
     );
     navigateToAuth("signin");
   };
   const finishSignin = async (signedInUser) => {
     setUser(signedInUser);
-    setActive(signedInUser.is_admin ? "admin" : "overview");
+    setActive(signedInUser.is_system_admin ? "access" : signedInUser.is_admin ? "admin" : "overview");
     setVisaProfile(null);
     setVisaProfileLoaded(Boolean(signedInUser.is_admin));
     setVisaProfileEditing(false);
@@ -171,10 +172,12 @@ export default function App() {
     setDbError("");
     window.history.pushState({}, "", "/");
     try {
-      const [currentMessages, currentVisaCase] = await Promise.all([getMessages(), getVisaCase()]);
+      const currentMessages = await getMessages();
       setMessages(currentMessages);
-      setVisaCase(currentVisaCase);
-      if (!signedInUser.is_admin) {
+      if (signedInUser.is_admin) {
+        setVisaCase(null);
+      } else {
+        setVisaCase(await getVisaCase());
         await loadStudentVisaData();
       }
       setDbError("");
@@ -267,9 +270,8 @@ export default function App() {
     setSigninNotice("");
     navigateToAuth("signup");
   };
-  const openSignin = ({ email = "", accountType = "student" } = {}) => {
+  const openSignin = ({ email = "" } = {}) => {
     setSignupEmail(email);
-    setSigninRole(accountType);
     setSigninNotice("");
     navigateToAuth("signin");
   };
@@ -284,7 +286,6 @@ export default function App() {
     return (
       <SigninPage
         initialEmail={signupEmail}
-        initialRole={signinRole}
         notice={signinNotice}
         error={authError}
         onSuccess={finishSignin}
@@ -327,15 +328,7 @@ export default function App() {
     setActive(section);
     setMobileOpen(false);
     setShowNotifications(false);
-    if (section === "messages") {
-      const readUpdates = messages
-        .filter((message) => message.unread && message.sender_role === "admin")
-        .map((message) => markMessageRead(message.id));
-      Promise.all(readUpdates)
-        .then(getMessages)
-        .then(setMessages)
-        .catch((error) => setDbError(error.message));
-    }
+    if (section === "messages") getMessages().then(setMessages).catch((error) => setDbError(error.message));
     if (!user.is_admin && (section === "overview" || section === "visa")) {
       Promise.all([getVisaCase(), getStudentPayment()])
         .then(([currentVisaCase, payment]) => {
@@ -346,7 +339,18 @@ export default function App() {
     }
   };
   const openMessage = () => navigate("messages");
-  const titles = { overview: ["Your dashboard", "A little peace of mind for the journey ahead."], visa: ["Visa tracker", "Stay in the know, every step of the way."], documents: ["Documents", "Upload and manage your immigration paperwork."], messages: ["Messages", "Stay connected with your immigration officer."], assistant: ["AI assistant", "A friendly guide to help you find your way."], profile: ["Profile & settings", "Manage your personal information and account security."], admin: ["Case management", "Manage visa applications, documents, and student concerns."] };
+  const titles = {
+    overview: user.is_system_admin
+      ? ["Admin overview", "A quick starting point for account access."]
+      : ["Your dashboard", "A little peace of mind for the journey ahead."],
+    visa: ["Visa tracker", "Stay in the know, every step of the way."],
+    documents: ["Documents", "Upload and manage your immigration paperwork."],
+    messages: ["Messages", "Stay connected with your immigration officer."],
+    assistant: ["AI assistant", "A friendly guide to help you find your way."],
+    profile: ["Profile & settings", "Manage your personal information and account security."],
+    admin: ["Case management", "Manage visa applications, documents, and student concerns."],
+    access: ["User access", "Review officer requests and control account access."],
+  };
   const [title, subtitle] = titles[active];
   const unreadCount = messages.filter((message) => message.unread).length;
   return (
@@ -356,10 +360,19 @@ export default function App() {
         <Header title={title} subtitle={subtitle} onMenu={() => setMobileOpen(true)} onNotify={() => setShowNotifications((shown) => !shown)} showNotifications={showNotifications} user={user} onProfile={() => navigate("profile")} visaNotifications={visaNotifications} onReadVisaNotification={markVisaNotificationRead} />
         <div className={`page-content page-${active}`}>
           {dbError && <div className="db-error db-error-banner" role="alert"><strong>Database unavailable:</strong> {dbError}</div>}
-          {active === "overview" && <Overview navigate={navigate} messages={messages} openMessage={openMessage} firstName={firstName} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} />}
+          {active === "overview" && user.is_system_admin && (
+            <section className="card">
+              <div className="eyebrow">ADMIN WORKSPACE</div>
+              <h2>Welcome, {firstName}</h2>
+              <p>Review officer requests and manage account access from User access.</p>
+              <button className="primary-button" type="button" onClick={() => navigate("access")}>Open user access</button>
+            </section>
+          )}
+          {active === "overview" && !user.is_system_admin && <Overview navigate={navigate} messages={messages} openMessage={openMessage} firstName={firstName} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} />}
           {active === "visa" && !user.is_admin && <VisaPage navigate={navigate} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} onSaveVisaProfile={submitVisaProfile} savingVisaProfile={savingVisaProfile} visaProfileError={visaProfileError} onEditVisaProfile={() => setVisaProfileEditing(true)} />}
           {active === "documents" && <DocumentsPage onVisaCaseUpdate={setVisaCase} />}
-          {active === "admin" && user.is_admin && <AdminCasesPage />}
+          {active === "admin" && user.is_admin && <AdminCasesPage setMessages={setMessages} />}
+          {active === "access" && user.is_system_admin && <AdminUserAccessPage />}
           {active === "messages" && <MessagesPage messages={messages} setMessages={setMessages} user={user} />}
           {active === "assistant" && <AssistantPage navigate={navigate} firstName={firstName} />}
           {active === "profile" && <ProfilePage user={user} onSaveProfile={submitUserProfile} onChangePassword={submitPasswordChange} />}

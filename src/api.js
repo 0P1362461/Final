@@ -22,13 +22,42 @@ async function apiRequest(path, options = {}) {
 
 export const getMessages = () => apiRequest("/api/messages");
 
-export const markMessageRead = (messageId) =>
-  apiRequest(`/api/messages/${messageId}/read`, { method: "PUT" });
+export const getMessageThread = async (recipientEmail) => {
+  const result = await apiRequest(`/api/messages?recipient=${encodeURIComponent(recipientEmail)}`);
+  const hasValidContact = result?.contact
+    && typeof result.contact.name === "string"
+    && (recipientEmail === "case" || typeof result.contact.email === "string");
+  if (!hasValidContact || !Array.isArray(result.messages)) {
+    throw new Error(
+      "The messaging service is out of date. Restart or redeploy the updated backend, then refresh the page.",
+    );
+  }
+  return result;
+};
 
-export const sendMessage = (body) =>
-  apiRequest("/api/messages", {
+export const getMessageAttachmentDownloadUrl = (attachmentId) =>
+  `${API_URL}/api/messages/attachments/${attachmentId}/download`;
+
+export const sendMessage = (recipientEmail, body, attachment) => {
+  const formData = new FormData();
+  formData.append("recipient_email", recipientEmail);
+  formData.append("body", body);
+  if (attachment) formData.append("attachment", attachment);
+  return apiRequest("/api/messages", {
     method: "POST",
-    body: JSON.stringify({ body }),
+    body: formData,
+  });
+};
+
+export const getAdminUsers = async () => {
+  const result = await apiRequest("/api/admin/users");
+  return result.users;
+};
+
+export const setAdminUserAccess = (userId, accessStatus) =>
+  apiRequest(`/api/admin/users/${userId}/access`, {
+    method: "PUT",
+    body: JSON.stringify({ access_status: accessStatus }),
   });
 
 export const getVisaCase = async () => {
@@ -174,9 +203,3 @@ export const getAdminCaseMessages = async (userId) => {
   const result = await apiRequest(`/api/admin/cases/${userId}/messages`);
   return result.messages;
 };
-
-export const sendAdminCaseMessage = (userId, body) =>
-  apiRequest(`/api/admin/cases/${userId}/messages`, {
-    method: "POST",
-    body: JSON.stringify({ body }),
-  });

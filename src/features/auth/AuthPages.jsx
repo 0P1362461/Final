@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { createAccount, signIn, signOut } from "../../api";
+import { createAccount, signIn } from "../../api";
 import { Icon } from "../../components/common";
 
 export function SignupPage({ onSignIn, onSuccess }) {
@@ -41,7 +41,7 @@ export function SignupPage({ onSignIn, onSuccess }) {
         <h1>Create your account</h1>
         <p className="signup-intro">
           {accountType === "officer"
-            ? "Create an officer account to review student cases and send private updates."
+            ? "Request immigration officer access. An Admin must approve your request before you can sign in."
             : "Sign up to keep your university updates and support in one place."}
         </p>
         <form className="signup-form" onSubmit={submit}>
@@ -70,7 +70,7 @@ export function SignupPage({ onSignIn, onSuccess }) {
               </label>
             </div>
             {accountType === "officer" && (
-              <p className="signin-role-hint">Only emails approved by the portal administrator can create officer accounts.</p>
+              <p className="signin-role-hint">Your request will appear in Admin user access for approval.</p>
             )}
           </fieldset>
           <label htmlFor="signup-name">Full name</label>
@@ -87,16 +87,15 @@ export function SignupPage({ onSignIn, onSuccess }) {
             {submitting ? "Creating account..." : "Create account"} <Icon name="arrow" size={16} />
           </button>
         </form>
-        <button className="signup-return" onClick={() => onSignIn({ email, accountType })}>Already have an account? Sign in</button>
+        <button className="signup-return" onClick={() => onSignIn({ email })}>Already have an account? Sign in</button>
       </section>
     </main>
   );
 }
 
-export function SigninPage({ initialEmail, initialRole, notice, error: serverError, onSuccess, onSignup }) {
+export function SigninPage({ initialEmail, notice, error: serverError, onSuccess, onSignup }) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
-  const [signinRole, setSigninRole] = useState(initialRole);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -106,15 +105,6 @@ export function SigninPage({ initialEmail, initialRole, notice, error: serverErr
     setSubmitting(true);
     try {
       const user = await signIn({ email, password });
-      if (Boolean(user.is_admin) !== (signinRole === "officer")) {
-        await signOut();
-        setError(
-          user.is_admin
-            ? "This account is approved for Immigration officer access. Choose Immigration officer and sign in again."
-            : "This account does not have Immigration officer access. Use an approved staff email or choose Student."
-        );
-        return;
-      }
       onSuccess(user);
     } catch (requestError) {
       setError(requestError.message);
@@ -132,49 +122,17 @@ export function SigninPage({ initialEmail, initialRole, notice, error: serverErr
         </div>
         <div className="eyebrow">WELCOME BACK</div>
         <h1>Sign in to Orbit</h1>
-        <p className="signup-intro">
-          {signinRole === "officer"
-            ? "Use the staff email approved by your portal administrator."
-            : "Access your student updates and support."}
-        </p>
+        <p className="signup-intro">Sign in with your email and password. Your account role is applied automatically.</p>
         {notice && <p className="signup-notice" role="status">{notice}</p>}
         {serverError && <p className="signup-error" role="alert">{serverError}</p>}
         <form className="signup-form" onSubmit={submit}>
-          <fieldset className="signin-role-options">
-            <legend>Sign in as</legend>
-            <div className="signin-role-grid">
-              <label className={`signin-role-choice ${signinRole === "student" ? "signin-role-selected" : ""}`}>
-                <input
-                  type="radio"
-                  name="signin-role"
-                  value="student"
-                  checked={signinRole === "student"}
-                  onChange={() => { setSigninRole("student"); setError(""); }}
-                />
-                <span><strong>Student</strong><small>Student portal</small></span>
-              </label>
-              <label className={`signin-role-choice ${signinRole === "officer" ? "signin-role-selected" : ""}`}>
-                <input
-                  type="radio"
-                  name="signin-role"
-                  value="officer"
-                  checked={signinRole === "officer"}
-                  onChange={() => { setSigninRole("officer"); setError(""); }}
-                />
-                <span><strong>Immigration officer</strong><small>Case management</small></span>
-              </label>
-            </div>
-            {signinRole === "officer" && (
-              <p className="signin-role-hint">Officer access is granted only to approved staff emails.</p>
-            )}
-          </fieldset>
           <label htmlFor="signin-email">Email address</label>
           <input id="signin-email" name="email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} />
           <label htmlFor="signin-password">Password</label>
           <input id="signin-password" name="password" type="password" autoComplete="current-password" required maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
           {error && <p className="signup-error" role="alert">{error}</p>}
           <button className="primary-button signup-submit" type="submit" disabled={submitting}>
-            {submitting ? "Signing in..." : `Sign in as ${signinRole === "officer" ? "Immigration officer" : "Student"}`} <Icon name="arrow" size={16} />
+            {submitting ? "Signing in..." : "Sign in"} <Icon name="arrow" size={16} />
           </button>
         </form>
         <button className="signup-return" onClick={onSignup}>New to Orbit? Create an account</button>

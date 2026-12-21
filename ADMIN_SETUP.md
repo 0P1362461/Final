@@ -1,22 +1,29 @@
-# Document review access
+# User and officer access
 
-The portal grants document-review access only to existing accounts whose email
-addresses are listed in the `ORBIT_ADMIN_EMAILS` environment variable. Use
-comma-separated addresses and restart the database API after changing the value:
+The first Admin email is configured through `ORBIT_INITIAL_ADMIN_EMAIL` in
+`.vscode/tasks.json`. Restart the API after changing it. If that email already
+has an account, startup promotes it; otherwise, the configured email receives
+the Admin role when it registers. Remove or change the bootstrap setting after
+initial setup if it should no longer assign Admin access to new registrations.
 
-```sh
-export ORBIT_ADMIN_EMAILS="advisor@example.edu,staff@example.edu"
-python3 server.py
-```
+Students can sign up and access the portal immediately. A person requesting
+**Immigration officer** access creates an account in the signup page; their
+request is saved as pending and they cannot sign in until an Admin decides it.
+Admins sign in normally—the app reads their role from the database, with no
+role selector.
 
-Each listed reviewer can choose **Immigration officer** on the signup page and
-create an account with that exact email, then sign in with the account. The
-server rejects officer signup for any email not in the allowlist; choosing the
-officer option does not itself grant access. Listed reviewers see **Case
-management** in the navigation. Do not configure student addresses as
-reviewers: reviewers can view and download every student's uploaded
-immigration document and private case conversation. With the variable unset or
-empty, no account has reviewer access.
+In the Admin workspace, open **User access** to see accounts and pending officer
+requests. **Allow** grants access and creates the officer table record; **Deny**
+blocks sign-in, revokes active sessions, and removes any officer record. Admin
+accounts cannot be changed from this list. Approved officers can use case
+management but cannot manage user access. Officer case access includes viewing
+and downloading students' uploaded immigration documents and private case
+conversations, so approve only authorized staff.
+
+Students and approved staff can start a private conversation by entering the
+other person's registered email on the Messages page. Historical case messages
+remain available as read-only history. Private messages can include one PDF,
+PNG, or JPEG attachment up to 8 MB.
 
 The officer workflow is manual: download the student's files, submit them
 through eCitizen in the officer's own session, then record the application

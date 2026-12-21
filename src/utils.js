@@ -1,5 +1,7 @@
 
 
+import { immigrationTypeChoices, visaCaseStatuses } from "./constants";
+
 export function firstNameFor(name = "") {
   return name.trim().split(/\s+/)[0] || "there";
 }

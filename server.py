@@ -41,6 +41,7 @@ MYSQL_CONFIG = {
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_COUNT = 5
 MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES * MAX_UPLOAD_COUNT + 65536
+MAX_MESSAGE_REQUEST_BYTES = MAX_UPLOAD_BYTES + 65536
 MAX_PAYMENT_REQUEST_BYTES = MAX_UPLOAD_BYTES + 65536
 VISA_CASE_STATUSES = {
     "documents_pending",
@@ -90,9 +91,7 @@ DOCUMENT_CATEGORIES = {
     "Official student pass checklist",
     "Other immigration form",
     "Other supporting document",
-    "Proof of new visa/pass (student upload)",
 }
-NEW_VISA_PROOF_CATEGORY = "Proof of new visa/pass (student upload)"
 
 
 def connect_legacy_db():
@@ -116,11 +115,28 @@ def initialize_auth_db():
                     full_name VARCHAR(100) NOT NULL,
                     email VARCHAR(150) NOT NULL,
                     password VARCHAR(255) NOT NULL,
+                    university VARCHAR(150) NOT NULL DEFAULT '',
+                    program VARCHAR(150) NOT NULL DEFAULT '',
                     creted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE KEY users_email_unique (email)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """
             )
+            for column in ("university", "program"):
+                cursor.execute(f"SHOW COLUMNS FROM users LIKE '{column}'")
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        f"ALTER TABLE users ADD COLUMN {column} VARCHAR(150) NOT NULL DEFAULT ''"
+                    )
+            for column, definition in (
+                ("account_role", "VARCHAR(20) NOT NULL DEFAULT 'student'"),
+                ("access_status", "VARCHAR(20) NOT NULL DEFAULT 'approved'"),
+            ):
+                cursor.execute(f"SHOW COLUMNS FROM users LIKE '{column}'")
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        f"ALTER TABLE users ADD COLUMN {column} {definition}"
+                    )
             cursor.execute(
                 "SHOW TABLE STATUS WHERE Name = 'users'"
             )
@@ -141,7 +157,33 @@ def initialize_auth_db():
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """
             )
-
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_immigration_officers (
+                    user_id INT NOT NULL PRIMARY KEY,
+                    approved_by INT NULL,
+                    approved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT orbit_immigration_officers_user_fk
+                        FOREIGN KEY (user_id) REFERENCES users(id)
+                        ON DELETE CASCADE,
+                    CONSTRAINT orbit_immigration_officers_approver_fk
+                        FOREIGN KEY (approved_by) REFERENCES users(id)
+                        ON DELETE SET NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_officer_access (
+                    email VARCHAR(150) NOT NULL PRIMARY KEY,
+                    granted_by INT NULL,
+                    granted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT orbit_officer_access_granted_by_fk
+                        FOREIGN KEY (granted_by) REFERENCES users(id)
+                        ON DELETE SET NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS orbit_migrations (
@@ -164,6 +206,47 @@ def initialize_auth_db():
                     "INSERT IGNORE INTO orbit_migrations (migration_key) VALUES (%s)",
                     ("sqlite_auth_to_mysql_v1",),
                 )
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE users
+                JOIN orbit_officer_access access
+                    ON LOWER(access.email) = LOWER(users.email)
+                SET users.account_role = 'officer',
+                    users.access_status = 'approved'
+                WHERE users.account_role = 'student'
+                """
+            )
+            initial_admin_email = os.environ.get(
+                "ORBIT_INITIAL_ADMIN_EMAIL", ""
+            ).strip().lower()
+            if initial_admin_email:
+                cursor.execute(
+                    """
+                    UPDATE users
+                    SET account_role = 'admin', access_status = 'approved'
+                    WHERE LOWER(email) = %s
+                    """,
+                    (initial_admin_email,),
+                )
+            cursor.execute(
+                """
+                DELETE officer
+                FROM orbit_immigration_officers officer
+                JOIN users ON users.id = officer.user_id
+                WHERE users.account_role <> 'officer'
+                   OR users.access_status <> 'approved'
+                """
+            )
+            cursor.execute(
+                """
+                INSERT INTO orbit_immigration_officers (user_id)
+                SELECT id FROM users
+                WHERE account_role = 'officer' AND access_status = 'approved'
+                ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)
+                """
+            )
 
 
 def migrate_sqlite_auth():
@@ -328,6 +411,42 @@ def initialize_portal_db():
                     CONSTRAINT orbit_case_messages_sender_fk
                         FOREIGN KEY (sender_id) REFERENCES users(id)
                         ON DELETE SET NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_private_messages (
+                    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    sender_id INT NOT NULL,
+                    recipient_id INT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    read_at DATETIME NULL,
+                    KEY orbit_private_messages_sender_idx (sender_id, recipient_id, id),
+                    KEY orbit_private_messages_recipient_idx (recipient_id, sender_id, id),
+                    CONSTRAINT orbit_private_messages_sender_fk
+                        FOREIGN KEY (sender_id) REFERENCES users(id)
+                        ON DELETE CASCADE,
+                    CONSTRAINT orbit_private_messages_recipient_fk
+                        FOREIGN KEY (recipient_id) REFERENCES users(id)
+                        ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_private_message_attachments (
+                    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    message_id BIGINT UNSIGNED NOT NULL,
+                    filename VARCHAR(255) NOT NULL,
+                    media_type VARCHAR(40) NOT NULL,
+                    file_size INT UNSIGNED NOT NULL,
+                    file_data MEDIUMBLOB NOT NULL,
+                    UNIQUE KEY orbit_private_message_attachment_message_unique (message_id),
+                    CONSTRAINT orbit_private_message_attachment_message_fk
+                        FOREIGN KEY (message_id) REFERENCES orbit_private_messages(id)
+                        ON DELETE CASCADE
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """
             )
@@ -599,6 +718,147 @@ def load_case_messages(user_id, viewer_role, mark_read=False):
     return messages
 
 
+def load_private_conversations(user):
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT peer.id AS peer_id, peer.full_name AS peer_name, peer.email AS peer_email,
+                       latest.body AS latest_body, latest.sender_id,
+                       DATE_FORMAT(latest.created_at, '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS created_at,
+                       DATE_FORMAT(latest.created_at, '%%b %%e, %%Y %%l:%%i %%p') AS date,
+                       (SELECT COUNT(*) FROM orbit_private_messages incoming
+                        WHERE incoming.sender_id = peer.id
+                          AND incoming.recipient_id = %s
+                          AND incoming.read_at IS NULL) AS unread_count
+                FROM (
+                    SELECT CASE WHEN sender_id = %s THEN recipient_id ELSE sender_id END
+                               AS peer_id,
+                           MAX(id) AS latest_id
+                    FROM orbit_private_messages
+                    WHERE sender_id = %s OR recipient_id = %s
+                    GROUP BY peer_id
+                ) conversations
+                JOIN orbit_private_messages latest ON latest.id = conversations.latest_id
+                JOIN users peer ON peer.id = conversations.peer_id
+                ORDER BY latest.created_at DESC, latest.id DESC
+                """,
+                (user["id"], user["id"], user["id"], user["id"]),
+            )
+            rows = cursor.fetchall()
+
+    admin_emails = configured_staff_emails()
+    conversations = []
+    for row in rows:
+        peer_is_admin = row["peer_email"].strip().lower() in admin_emails
+        conversations.append(
+            {
+                "id": f"direct-{row['peer_id']}",
+                "kind": "direct",
+                "peer_id": row["peer_id"],
+                "peer_name": row["peer_name"],
+                "peer_email": row["peer_email"],
+                "peer_role": "admin" if peer_is_admin else "student",
+                "sender": "You" if row["sender_id"] == user["id"] else row["peer_name"],
+                "subject": "Private conversation",
+                "preview": row["latest_body"][:180] or "File attachment",
+                "date": row["date"],
+                "created_at": row["created_at"],
+                "unread": bool(row["unread_count"]),
+                "unread_count": int(row["unread_count"] or 0),
+                "color": "lavender" if peer_is_admin else "peach",
+            }
+        )
+
+    if not user["is_admin"]:
+        case_messages = load_case_messages(user["id"], "student")
+        if case_messages:
+            latest = case_messages[-1]
+            unread_count = sum(message["unread"] for message in case_messages)
+            conversations.append(
+                {
+                    "id": "case-history",
+                    "kind": "case",
+                    "peer_id": None,
+                    "peer_name": "Immigration team",
+                    "peer_email": None,
+                    "peer_role": "team",
+                    "sender": latest["sender"],
+                    "subject": "Previous case conversation",
+                    "preview": latest["body"][:180],
+                    "date": latest["date"],
+                    "created_at": latest["created_at"],
+                    "unread": bool(unread_count),
+                    "unread_count": unread_count,
+                    "color": "lavender",
+                }
+            )
+    conversations.sort(key=lambda item: item["created_at"] or "", reverse=True)
+    return conversations
+
+
+def load_private_thread(user_id, recipient_id, mark_read=True):
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            if mark_read:
+                cursor.execute(
+                    """
+                    UPDATE orbit_private_messages
+                    SET read_at = UTC_TIMESTAMP()
+                    WHERE sender_id = %s AND recipient_id = %s AND read_at IS NULL
+                    """,
+                    (recipient_id, user_id),
+                )
+            cursor.execute(
+                """
+                SELECT m.id, m.sender_id, m.body,
+                       DATE_FORMAT(m.created_at, '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS created_at,
+                       DATE_FORMAT(m.created_at, '%%b %%e, %%Y %%l:%%i %%p') AS date,
+                       sender.full_name AS sender_name, sender.email AS sender_email,
+                       attachment.id AS attachment_id,
+                       attachment.filename AS attachment_filename,
+                       attachment.media_type AS attachment_media_type,
+                       attachment.file_size AS attachment_file_size
+                FROM orbit_private_messages m
+                JOIN users sender ON sender.id = m.sender_id
+                LEFT JOIN orbit_private_message_attachments attachment
+                    ON attachment.message_id = m.id
+                WHERE (m.sender_id = %s AND m.recipient_id = %s)
+                   OR (m.sender_id = %s AND m.recipient_id = %s)
+                ORDER BY m.id
+                """,
+                (user_id, recipient_id, recipient_id, user_id),
+            )
+            rows = cursor.fetchall()
+
+    admin_emails = configured_staff_emails()
+    messages = []
+    for row in rows:
+        sender_is_admin = row["sender_email"].strip().lower() in admin_emails
+        attachment = None
+        if row["attachment_id"] is not None:
+            attachment = {
+                "id": row["attachment_id"],
+                "filename": row["attachment_filename"],
+                "media_type": row["attachment_media_type"],
+                "file_size": row["attachment_file_size"],
+            }
+        messages.append(
+            {
+                "id": row["id"],
+                "sender": row["sender_name"],
+                "sender_email": row["sender_email"],
+                "sender_role": "admin" if sender_is_admin else "student",
+                "is_mine": row["sender_id"] == user_id,
+                "body": row["body"],
+                "created_at": row["created_at"],
+                "date": row["date"],
+                "attachment": attachment,
+            }
+        )
+    return messages
+
+
 def verify_password(password, stored_hash):
     try:
         algorithm, iterations, salt_hex, digest_hex = stored_hash.split("$")
@@ -642,12 +902,32 @@ def decode_profile_picture(data_url):
     return image_data, detected_type
 
 
-def configured_admin_emails():
-    return {
-        email.strip().lower()
-        for email in os.environ.get("ORBIT_ADMIN_EMAILS", "").split(",")
-        if email.strip()
-    }
+def configured_staff_emails():
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT users.email
+                FROM users
+                LEFT JOIN orbit_immigration_officers officer
+                    ON officer.user_id = users.id
+                WHERE users.access_status = 'approved'
+                  AND (
+                    users.account_role = 'admin'
+                    OR officer.user_id IS NOT NULL
+                  )
+                """
+            )
+            return {row["email"].strip().lower() for row in cursor.fetchall()}
+
+
+def can_direct_message(sender, recipient):
+    if sender["id"] == recipient["id"]:
+        return False
+    staff_emails = configured_staff_emails()
+    sender_is_staff = sender["email"].strip().lower() in staff_emails
+    recipient_is_staff = recipient["email"].strip().lower() in staff_emails
+    return sender_is_staff or recipient_is_staff
 
 
 def kenya_today():
@@ -1032,6 +1312,51 @@ def parse_uploaded_file(part):
     }
 
 
+def parse_private_message_upload(content_type, body):
+    if not content_type.lower().startswith("multipart/form-data;"):
+        raise UploadValidationError("Message must use a multipart form.")
+    try:
+        headers = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("ascii")
+    except UnicodeEncodeError as error:
+        raise UploadValidationError("Invalid message content type.") from error
+    message = BytesParser(policy=policy.default).parsebytes(headers + body)
+    if not message.is_multipart():
+        raise UploadValidationError("Invalid message upload.")
+
+    fields = {}
+    uploaded_file = None
+    for part in message.iter_parts():
+        if part.get_content_disposition() != "form-data":
+            continue
+        field_name = part.get_param("name", header="content-disposition")
+        if field_name == "attachment":
+            if uploaded_file is not None:
+                raise UploadValidationError("Attach one file per message.")
+            if part.get_filename():
+                uploaded_file = parse_uploaded_file(part)
+            continue
+        if field_name not in {"recipient_email", "body"}:
+            raise UploadValidationError("Invalid message field.")
+        if field_name in fields:
+            raise UploadValidationError("Enter each message detail once.")
+        try:
+            fields[field_name] = (part.get_payload(decode=True) or b"").decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise UploadValidationError("Message details must be valid text.") from error
+
+    recipient_email = fields.get("recipient_email", "").strip().lower()
+    body_text = fields.get("body", "").strip()
+    if not recipient_email or len(recipient_email) > 150 or not re.fullmatch(
+        r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient_email
+    ):
+        raise UploadValidationError("Enter the recipient's valid account email.")
+    if len(body_text) > 4000:
+        raise UploadValidationError("Message text must be 4,000 characters or fewer.")
+    if not body_text and not uploaded_file:
+        raise UploadValidationError("Write a message or attach a file.")
+    return recipient_email, body_text, uploaded_file
+
+
 def parse_payment_upload(content_type, body, require_guidance):
     if not content_type.lower().startswith("multipart/form-data;"):
         raise UploadValidationError("Upload must use a multipart form.")
@@ -1160,6 +1485,13 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 cursor.execute(
                     """
                     SELECT users.id, users.full_name, users.email,
+                           users.university, users.program,
+                           CASE
+                               WHEN users.account_role = 'admin' THEN 'admin'
+                               WHEN officer.user_id IS NOT NULL THEN 'officer'
+                               ELSE users.account_role
+                           END AS role,
+                           users.access_status,
                            (profile.profile_image_type IS NOT NULL) AS has_profile_image,
                            DATE_FORMAT(profile.profile_image_updated_at,
                                        '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS profile_image_version
@@ -1167,8 +1499,15 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     JOIN users ON users.id = orbit_sessions.user_id
                     LEFT JOIN orbit_user_profiles AS profile
                         ON profile.user_id = users.id
+                    LEFT JOIN orbit_immigration_officers officer
+                        ON officer.user_id = users.id
                     WHERE orbit_sessions.token_hash = %s
                       AND orbit_sessions.expires_at > UTC_TIMESTAMP()
+                      AND users.access_status = 'approved'
+                      AND (
+                        users.account_role <> 'officer'
+                        OR officer.user_id IS NOT NULL
+                      )
                     """,
                     (token_hash,),
                 )
@@ -1176,16 +1515,27 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 if row:
                     row["name"] = row.pop("full_name")
                     row["has_profile_image"] = bool(row["has_profile_image"])
-                    row["is_admin"] = row["email"].strip().lower() in configured_admin_emails()
+                    row["is_admin"] = row["role"] in {"admin", "officer"}
+                    row["is_system_admin"] = row["role"] == "admin"
                 return row
 
     def admin_user(self):
         user = self.session_user()
         if not user:
-            self.send_json(401, {"error": "Sign in to access document reviews"})
+            self.send_json(401, {"error": "Sign in with an approved officer account"})
             return None
         if not user["is_admin"]:
-            self.send_json(403, {"error": "You are not authorized to review documents"})
+            self.send_json(403, {"error": "Officer access is required for this action"})
+            return None
+        return user
+
+    def system_admin_user(self):
+        user = self.session_user()
+        if not user:
+            self.send_json(401, {"error": "Sign in to access user administration"})
+            return None
+        if not user["is_system_admin"]:
+            self.send_json(403, {"error": "Admin access is required for this action"})
             return None
         return user
 
@@ -1300,7 +1650,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     document = cursor.fetchone()
             if (
                 not document
-                or document["email"].strip().lower() in configured_admin_emails()
+                or document["email"].strip().lower() in configured_staff_emails()
             ):
                 self.send_json(404, {"error": "Payment receipt not found"})
                 return
@@ -1455,7 +1805,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             except OverflowError:
                 self.send_json(400, {"error": "End date is outside the supported range"})
                 return
-            admin_emails = sorted(configured_admin_emails())
+            admin_emails = sorted(configured_staff_emails())
             admin_placeholders = ", ".join(["%s"] * len(admin_emails))
             student_filter = f"LOWER(u.email) NOT IN ({admin_placeholders})"
             with connect_auth_db() as db:
@@ -1506,7 +1856,8 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/admin/cases":
-            if not self.admin_user():
+            admin = self.admin_user()
+            if not admin:
                 return
             with connect_auth_db() as db:
                 with db.cursor() as cursor:
@@ -1538,17 +1889,9 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                                            '%Y-%m-%dT%H:%i:%sZ')
                                    AS receipt_uploaded_at,
                                (receipt.uploaded_at < payment.updated_at)
-                                   AS receipt_needs_reupload,
-                               student_visa.visa_expiry_date
-                                   AS student_visa_expiry_date,
-                               student_visa.immigration_status_type
-                                   AS student_visa_status_type,
-                               student_visa.immigration_status_other
-                                   AS student_visa_status_other
+                                   AS receipt_needs_reupload
                         FROM users u
                         LEFT JOIN orbit_visa_cases c ON c.user_id = u.id
-                        LEFT JOIN orbit_student_visa_profiles student_visa
-                            ON student_visa.user_id = u.id
                         LEFT JOIN users case_admin ON case_admin.id = c.updated_by
                         LEFT JOIN orbit_document_reviews r ON r.user_id = u.id
                         LEFT JOIN users reviewer ON reviewer.id = r.reviewer_id
@@ -1582,8 +1925,23 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                         """
                     )
                     message_summaries = cursor.fetchall()
+                    cursor.execute(
+                        """
+                        SELECT CASE WHEN sender_id = %s THEN recipient_id ELSE sender_id END
+                                   AS user_id,
+                               SUM(recipient_id = %s AND read_at IS NULL)
+                                   AS unread_messages,
+                               DATE_FORMAT(MAX(created_at), '%%Y-%%m-%%dT%%H:%%i:%%sZ')
+                                   AS latest_message_at
+                        FROM orbit_private_messages
+                        WHERE sender_id = %s OR recipient_id = %s
+                        GROUP BY user_id
+                        """,
+                        (admin["id"], admin["id"], admin["id"], admin["id"]),
+                    )
+                    private_message_summaries = cursor.fetchall()
 
-            admin_emails = configured_admin_emails()
+            admin_emails = configured_staff_emails()
             cases = {}
             for row in rows:
                 if row["user_email"].strip().lower() in admin_emails:
@@ -1599,20 +1957,6 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     "status_note": row["status_note"],
                     "updated_at": row["updated_at"],
                     "updated_by": row["updated_by"],
-                    "student_visa_details": (
-                        {
-                            "immigration_status_type": row["student_visa_status_type"],
-                            "immigration_status_other": row["student_visa_status_other"] or "",
-                            "visa_expiry_date": row["student_visa_expiry_date"].isoformat(),
-                            "visa_status": (
-                                "expired"
-                                if row["student_visa_expiry_date"] < kenya_today()
-                                else "active"
-                            ),
-                        }
-                        if row["student_visa_expiry_date"]
-                        else None
-                    ),
                     "document_review": {
                         "status": row["review_status"],
                         "feedback": row["review_feedback"],
@@ -1663,7 +2007,40 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 if case:
                     case["unread_messages"] = int(summary["unread_messages"] or 0)
                     case["latest_message_at"] = summary["latest_message_at"]
+            for summary in private_message_summaries:
+                case = cases.get(summary["user_id"])
+                if case:
+                    case["unread_messages"] += int(summary["unread_messages"] or 0)
+                    if (
+                        summary["latest_message_at"]
+                        and (
+                            not case["latest_message_at"]
+                            or summary["latest_message_at"] > case["latest_message_at"]
+                        )
+                    ):
+                        case["latest_message_at"] = summary["latest_message_at"]
             self.send_json(200, {"cases": list(cases.values())})
+            return
+        if path == "/api/admin/users":
+            if not self.system_admin_user():
+                return
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT id, full_name AS name, email,
+                               account_role AS role, access_status
+                        FROM users
+                        ORDER BY CASE access_status
+                                   WHEN 'pending' THEN 0
+                                   WHEN 'denied' THEN 1
+                                   ELSE 2
+                                 END,
+                                 id DESC
+                        """
+                    )
+                    users = cursor.fetchall()
+            self.send_json(200, {"users": users})
             return
         if path.startswith("/api/admin/cases/") and path.endswith("/messages"):
             admin = self.admin_user()
@@ -1680,7 +2057,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     student = cursor.fetchone()
                     if (
                         not student
-                        or student["email"].strip().lower() in configured_admin_emails()
+                        or student["email"].strip().lower() in configured_staff_emails()
                     ):
                         self.send_json(404, {"error": "Student not found"})
                         return
@@ -1812,17 +2189,153 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if path.startswith("/api/messages/attachments/") and path.endswith("/download"):
+            user = self.session_user()
+            if not user:
+                self.send_json(401, {"error": "Sign in to download message attachments"})
+                return
+            try:
+                attachment_id = int(path.split("/")[-2])
+            except ValueError:
+                self.send_json(400, {"error": "Invalid attachment id"})
+                return
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT attachment.filename, attachment.media_type, attachment.file_data
+                        FROM orbit_private_message_attachments attachment
+                        JOIN orbit_private_messages message
+                            ON message.id = attachment.message_id
+                        WHERE attachment.id = %s
+                          AND (message.sender_id = %s OR message.recipient_id = %s)
+                        """,
+                        (attachment_id, user["id"], user["id"]),
+                    )
+                    attachment = cursor.fetchone()
+            if not attachment:
+                self.send_json(404, {"error": "Message attachment not found"})
+                return
+            data = attachment["file_data"]
+            self.send_response(200)
+            self.send_header("Content-Type", attachment["media_type"])
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header(
+                "Content-Disposition",
+                f"attachment; filename*=UTF-8''{quote(attachment['filename'], safe='')}",
+            )
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/api/messages":
             user = self.session_user()
             if not user:
                 self.send_json(401, {"error": "Sign in to access your messages"})
                 return
-            self.send_json(200, load_case_messages(user["id"], "student"))
+            query = parse_qs(urlparse(self.path).query)
+            recipient_values = query.get("recipient")
+            if recipient_values:
+                if len(recipient_values) != 1:
+                    self.send_json(400, {"error": "Choose one message recipient"})
+                    return
+                recipient_email = recipient_values[0].strip().lower()
+                if recipient_email == "case":
+                    if user["is_admin"]:
+                        self.send_json(404, {"error": "Previous case conversation not found"})
+                        return
+                    messages = load_case_messages(user["id"], "student", mark_read=True)
+                    self.send_json(
+                        200,
+                        {
+                            "contact": {
+                                "id": None,
+                                "name": "Immigration team",
+                                "email": None,
+                                "role": "team",
+                            },
+                            "messages": messages,
+                        },
+                    )
+                    return
+                if len(recipient_email) > 150 or not re.fullmatch(
+                    r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient_email
+                ):
+                    self.send_json(400, {"error": "Enter a valid recipient email"})
+                    return
+                with connect_auth_db() as db:
+                    with db.cursor() as cursor:
+                        cursor.execute(
+                            """
+                            SELECT id, full_name AS name, email
+                            FROM users WHERE email = %s
+                            """,
+                            (recipient_email,),
+                        )
+                        recipient = cursor.fetchone()
+                if not recipient or not can_direct_message(user, recipient):
+                    self.send_json(404, {"error": "Recipient not found or unavailable"})
+                    return
+                recipient["role"] = (
+                    "admin"
+                    if recipient["email"].strip().lower() in configured_staff_emails()
+                    else "student"
+                )
+                self.send_json(
+                    200,
+                    {
+                        "contact": recipient,
+                        "messages": load_private_thread(user["id"], recipient["id"]),
+                    },
+                )
+                return
+            self.send_json(200, load_private_conversations(user))
             return
         self.send_json(404, {"error": "Not found"})
 
     def do_DELETE(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/messages/"):
+            user = self.session_user()
+            if not user:
+                self.send_json(401, {"error": "Sign in to delete messages"})
+                return
+            try:
+                message_id = int(path.rsplit("/", 1)[-1])
+            except ValueError:
+                self.send_json(400, {"error": "Invalid message id"})
+                return
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        DELETE FROM orbit_private_messages
+                        WHERE id = %s AND sender_id = %s
+                        """,
+                        (message_id, user["id"]),
+                    )
+                    deleted = cursor.rowcount
+                    if not deleted:
+                        cursor.execute(
+                            """
+                            DELETE FROM orbit_case_messages
+                            WHERE id = %s
+                              AND sender_id = %s
+                              AND sender_role = %s
+                            """,
+                            (
+                                message_id,
+                                user["id"],
+                                "admin" if user["is_admin"] else "student",
+                            ),
+                        )
+                        deleted = cursor.rowcount
+            if not deleted:
+                self.send_json(404, {"error": "Message not found or cannot be deleted"})
+                return
+            self.send_json(200, {"ok": True})
+            return
         if path.startswith("/api/documents/"):
             user = self.session_user()
             if not user:
@@ -1859,6 +2372,90 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = urlparse(self.path).path
+        access_match = re.fullmatch(r"/api/admin/users/(\d+)/access", path)
+        if access_match:
+            admin = self.system_admin_user()
+            if not admin:
+                return
+            user_id = int(access_match.group(1))
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_json(400, {"error": "Invalid access decision"})
+                return
+            if content_length <= 0 or content_length > 16384:
+                self.send_json(400, {"error": "Invalid access decision"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self.send_json(400, {"error": "Invalid JSON"})
+                return
+            if not isinstance(payload, dict) or payload.get("access_status") not in {
+                "approved",
+                "denied",
+            }:
+                self.send_json(400, {"error": "Choose Allow or Deny"})
+                return
+            access_status = payload["access_status"]
+            with connect_auth_db() as db:
+                db.begin()
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT account_role FROM users WHERE id = %s FOR UPDATE",
+                        (user_id,),
+                    )
+                    target = cursor.fetchone()
+                    if not target:
+                        db.rollback()
+                        self.send_json(404, {"error": "User not found"})
+                        return
+                    if target["account_role"] == "admin":
+                        db.rollback()
+                        self.send_json(403, {"error": "Admin accounts cannot be changed here"})
+                        return
+                    cursor.execute(
+                        "UPDATE users SET access_status = %s WHERE id = %s",
+                        (access_status, user_id),
+                    )
+                    if target["account_role"] == "officer":
+                        if access_status == "approved":
+                            cursor.execute(
+                                """
+                                INSERT INTO orbit_immigration_officers
+                                    (user_id, approved_by, approved_at)
+                                VALUES (%s, %s, UTC_TIMESTAMP())
+                                ON DUPLICATE KEY UPDATE
+                                    approved_by = VALUES(approved_by),
+                                    approved_at = VALUES(approved_at)
+                                """,
+                                (user_id, admin["id"]),
+                            )
+                        else:
+                            cursor.execute(
+                                """
+                                DELETE FROM orbit_immigration_officers
+                                WHERE user_id = %s
+                                """,
+                                (user_id,),
+                            )
+                    if access_status == "denied":
+                        cursor.execute(
+                            "DELETE FROM orbit_sessions WHERE user_id = %s",
+                            (user_id,),
+                        )
+                db.commit()
+            self.send_json(
+                200,
+                {
+                    "user": {
+                        "id": user_id,
+                        "role": target["account_role"],
+                        "access_status": access_status,
+                    }
+                },
+            )
+            return
         if path == "/api/profile":
             user = self.session_user()
             if not user:
@@ -1882,6 +2479,8 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 return
 
             name = payload.get("name")
+            university = payload.get("university", user["university"])
+            program = payload.get("program", user["program"])
             picture_data_url = payload.get("profile_picture")
             remove_picture = payload.get("remove_profile_picture", False)
             if not isinstance(name, str):
@@ -1890,6 +2489,19 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             name = name.strip()
             if not 2 <= len(name) <= 80:
                 self.send_json(400, {"error": "Name must be between 2 and 80 characters"})
+                return
+            if not isinstance(university, str) or not isinstance(program, str):
+                detail_label = "position" if user["is_admin"] else "program"
+                self.send_json(400, {"error": f"Enter a valid university and {detail_label}"})
+                return
+            university = university.strip()
+            program = program.strip()
+            if len(university) > 150 or len(program) > 150:
+                detail_label = "position" if user["is_admin"] else "program"
+                self.send_json(
+                    400,
+                    {"error": f"University and {detail_label} must be 150 characters or fewer"},
+                )
                 return
             if type(remove_picture) is not bool:
                 self.send_json(400, {"error": "Choose a valid profile picture setting"})
@@ -1911,8 +2523,12 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 db.begin()
                 with db.cursor() as cursor:
                     cursor.execute(
-                        "UPDATE users SET full_name = %s WHERE id = %s",
-                        (name, user["id"]),
+                        """
+                        UPDATE users
+                        SET full_name = %s, university = %s, program = %s
+                        WHERE id = %s
+                        """,
+                        (name, university, program, user["id"]),
                     )
                     if picture_data is not None:
                         cursor.execute(
@@ -2104,38 +2720,6 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 with db.cursor() as cursor:
                     cursor.execute(
                         """
-                        SELECT visa_expiry_date
-                        FROM orbit_student_visa_profiles
-                        WHERE user_id = %s
-                        """,
-                        (user["id"],),
-                    )
-                    existing_profile = cursor.fetchone()
-                    if existing_profile:
-                        cursor.execute(
-                            """
-                            SELECT status
-                            FROM orbit_visa_cases
-                            WHERE user_id = %s
-                            """,
-                            (user["id"],),
-                        )
-                        visa_case = cursor.fetchone()
-                        visa_expired = (
-                            existing_profile["visa_expiry_date"] < kenya_today()
-                        )
-                        if (
-                            not visa_expired
-                            and (not visa_case or visa_case["status"] != "approved")
-                        ):
-                            db.rollback()
-                            self.send_json(
-                                403,
-                                {"error": "Update visa details after your pass expires or your application is approved"},
-                            )
-                            return
-                    cursor.execute(
-                        """
                         INSERT INTO orbit_student_visa_profiles
                             (user_id, visa_expiry_date, immigration_status_type,
                              immigration_status_other, phone_number,
@@ -2274,7 +2858,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     student = cursor.fetchone()
                     if (
                         not student
-                        or student["email"].strip().lower() in configured_admin_emails()
+                        or student["email"].strip().lower() in configured_staff_emails()
                     ):
                         db.rollback()
                         self.send_json(404, {"error": "Student not found"})
@@ -2404,7 +2988,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                         (user_id,),
                     )
                     student = cursor.fetchone()
-                    if not student or student["email"].strip().lower() in configured_admin_emails():
+                    if not student or student["email"].strip().lower() in configured_staff_emails():
                         self.send_json(404, {"error": "Student not found"})
                         return
                     cursor.execute(
@@ -2630,15 +3214,46 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 with db.cursor() as cursor:
                     cursor.execute(
                         """
-                        UPDATE orbit_case_messages
-                        SET student_read_at = UTC_TIMESTAMP()
-                        WHERE id = %s AND user_id = %s AND sender_role = 'admin'
+                        UPDATE orbit_private_messages
+                        SET read_at = UTC_TIMESTAMP()
+                        WHERE id = %s AND recipient_id = %s AND read_at IS NULL
                         """,
                         (message_id, user["id"]),
                     )
-                    if not cursor.rowcount:
-                        self.send_json(404, {"error": "Message not found"})
+                    if cursor.rowcount:
+                        self.send_json(200, {"ok": True})
                         return
+
+                    cursor.execute(
+                        """
+                        UPDATE orbit_case_messages
+                        SET student_read_at = UTC_TIMESTAMP()
+                        WHERE id = %s AND user_id = %s
+                          AND sender_role = 'admin' AND student_read_at IS NULL
+                        """,
+                        (message_id, user["id"]),
+                    )
+                    if cursor.rowcount:
+                        self.send_json(200, {"ok": True})
+                        return
+
+                    cursor.execute(
+                        """
+                        SELECT 1
+                        FROM orbit_private_messages
+                        WHERE id = %s AND recipient_id = %s
+                        UNION ALL
+                        SELECT 1
+                        FROM orbit_case_messages
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (message_id, user["id"], message_id, user["id"]),
+                    )
+                    if cursor.fetchone():
+                        self.send_json(200, {"ok": True})
+                        return
+            self.send_json(404, {"error": "Message not found"})
+            return
             self.send_json(200, {"ok": True})
             return
         self.send_json(404, {"error": "Not found"})
@@ -2648,39 +3263,78 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
         if path == "/api/messages":
             user = self.session_user()
             if not user:
-                self.send_json(401, {"error": "Sign in to message your immigration team"})
+                self.send_json(401, {"error": "Sign in to send a private message"})
                 return
             try:
                 content_length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 self.send_json(400, {"error": "Invalid message"})
                 return
-            if content_length <= 0 or content_length > 16384:
+            if content_length <= 0 or content_length > MAX_MESSAGE_REQUEST_BYTES:
                 self.send_json(400, {"error": "Invalid message"})
                 return
             try:
-                payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                self.send_json(400, {"error": "Invalid JSON"})
-                return
-            if not isinstance(payload, dict) or not isinstance(payload.get("body"), str):
-                self.send_json(400, {"error": "Message text is required"})
-                return
-            body = payload["body"].strip()
-            if not body or len(body) > 4000:
-                self.send_json(400, {"error": "Message must be between 1 and 4,000 characters"})
+                recipient_email, body, uploaded_file = parse_private_message_upload(
+                    self.headers.get("Content-Type", ""),
+                    self.rfile.read(content_length),
+                )
+            except UploadValidationError as error:
+                self.send_json(400, {"error": str(error)})
                 return
             with connect_auth_db() as db:
+                db.begin()
                 with db.cursor() as cursor:
                     cursor.execute(
                         """
-                        INSERT INTO orbit_case_messages
-                            (user_id, sender_id, sender_role, body, student_read_at)
-                        VALUES (%s, %s, 'student', %s, UTC_TIMESTAMP())
+                        SELECT id, full_name AS name, email
+                        FROM users WHERE email = %s
+                        FOR UPDATE
                         """,
-                        (user["id"], user["id"], body),
+                        (recipient_email,),
                     )
-            self.send_json(201, {"ok": True})
+                    recipient = cursor.fetchone()
+                    if not recipient or not can_direct_message(user, recipient):
+                        db.rollback()
+                        self.send_json(404, {"error": "Recipient not found or unavailable"})
+                        return
+                    cursor.execute(
+                        """
+                        INSERT INTO orbit_private_messages
+                            (sender_id, recipient_id, body)
+                        VALUES (%s, %s, %s)
+                        """,
+                        (user["id"], recipient["id"], body),
+                    )
+                    message_id = cursor.lastrowid
+                    if uploaded_file:
+                        cursor.execute(
+                            """
+                            INSERT INTO orbit_private_message_attachments
+                                (message_id, filename, media_type, file_size, file_data)
+                            VALUES (%s, %s, %s, %s, %s)
+                            """,
+                            (
+                                message_id,
+                                uploaded_file["filename"],
+                                uploaded_file["media_type"],
+                                uploaded_file["file_size"],
+                                uploaded_file["file_data"],
+                            ),
+                        )
+                db.commit()
+            self.send_json(
+                201,
+                {
+                    "ok": True,
+                    "message": {
+                        "id": message_id,
+                        "sender_id": user["id"],
+                        "recipient_id": recipient["id"],
+                        "body": body,
+                        "has_attachment": bool(uploaded_file),
+                    },
+                },
+            )
             return
         if path.startswith("/api/admin/cases/") and path.endswith("/messages"):
             admin = self.admin_user()
@@ -2718,16 +3372,16 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                         (user_id,),
                     )
                     student = cursor.fetchone()
-                    if not student or student["email"].strip().lower() in configured_admin_emails():
+                    if not student or student["email"].strip().lower() in configured_staff_emails():
                         self.send_json(404, {"error": "Student not found"})
                         return
                     cursor.execute(
                         """
-                        INSERT INTO orbit_case_messages
-                            (user_id, sender_id, sender_role, body, admin_read_at)
-                        VALUES (%s, %s, 'admin', %s, UTC_TIMESTAMP())
+                        INSERT INTO orbit_private_messages
+                            (sender_id, recipient_id, body)
+                        VALUES (%s, %s, %s)
                         """,
-                        (user_id, admin["id"], body),
+                        (admin["id"], user_id, body),
                     )
             self.send_json(201, {"ok": True})
             return
@@ -2840,52 +3494,11 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             except UploadValidationError as error:
                 self.send_json(400, {"error": str(error)})
                 return
-            if category == NEW_VISA_PROOF_CATEGORY and user["is_admin"]:
-                self.send_json(403, {"error": "Only students can upload new visa proof"})
-                return
-            if category == NEW_VISA_PROOF_CATEGORY and len(files) != 1:
-                self.send_json(400, {"error": "Upload one proof file at a time"})
-                return
 
             created = []
             with connect_auth_db() as db:
                 db.begin()
                 with db.cursor() as cursor:
-                    if category == NEW_VISA_PROOF_CATEGORY:
-                        cursor.execute(
-                            """
-                            SELECT visa_expiry_date
-                            FROM orbit_student_visa_profiles
-                            WHERE user_id = %s
-                            FOR UPDATE
-                            """,
-                            (user["id"],),
-                        )
-                        student_profile = cursor.fetchone()
-                        cursor.execute(
-                            """
-                            SELECT status
-                            FROM orbit_visa_cases
-                            WHERE user_id = %s
-                            FOR UPDATE
-                            """,
-                            (user["id"],),
-                        )
-                        visa_case = cursor.fetchone()
-                        visa_expired = (
-                            student_profile
-                            and student_profile["visa_expiry_date"] < kenya_today()
-                        )
-                        application_approved = (
-                            visa_case and visa_case["status"] == "approved"
-                        )
-                        if not visa_expired and not application_approved:
-                            db.rollback()
-                            self.send_json(
-                                403,
-                                {"error": "Upload new visa proof after your pass expires or your application is approved"},
-                            )
-                            return
                     for uploaded_file in files:
                         cursor.execute(
                             """
@@ -2911,30 +3524,28 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                                 "file_size": uploaded_file["file_size"],
                             }
                         )
-                    if category != NEW_VISA_PROOF_CATEGORY:
-                        cursor.execute(
-                            """
-                            INSERT INTO orbit_document_reviews
-                                (user_id, status, feedback, reviewer_id, reviewed_at)
-                            VALUES (%s, 'pending', NULL, NULL, NULL)
-                            ON DUPLICATE KEY UPDATE
-                                status = 'pending', feedback = NULL,
-                                reviewer_id = NULL, reviewed_at = NULL
-                            """,
-                            (user["id"],),
-                        )
-                    if category != NEW_VISA_PROOF_CATEGORY:
-                        cursor.execute(
-                            """
-                            UPDATE orbit_visa_cases
-                            SET status = 'documents_pending',
-                                status_note = 'Additional files received and waiting for review.',
-                                updated_by = NULL,
-                                updated_at = UTC_TIMESTAMP()
-                            WHERE user_id = %s AND status = 'action_required'
-                            """,
-                            (user["id"],),
-                        )
+                    cursor.execute(
+                        """
+                        INSERT INTO orbit_document_reviews
+                            (user_id, status, feedback, reviewer_id, reviewed_at)
+                        VALUES (%s, 'pending', NULL, NULL, NULL)
+                        ON DUPLICATE KEY UPDATE
+                            status = 'pending', feedback = NULL,
+                            reviewer_id = NULL, reviewed_at = NULL
+                        """,
+                        (user["id"],),
+                    )
+                    cursor.execute(
+                        """
+                        UPDATE orbit_visa_cases
+                        SET status = 'documents_pending',
+                            status_note = 'Additional files received and waiting for review.',
+                            updated_by = NULL,
+                            updated_at = UTC_TIMESTAMP()
+                        WHERE user_id = %s AND status = 'action_required'
+                        """,
+                        (user["id"],),
+                    )
                 db.commit()
             self.send_json(201, {"documents": created})
             return
@@ -2964,6 +3575,8 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     cursor.execute(
                         """
                         SELECT users.id, users.full_name AS name, users.email,
+                               users.university, users.program,
+                               users.account_role AS role, users.access_status,
                                users.password AS password_hash,
                                (profile.profile_image_type IS NOT NULL) AS has_profile_image,
                                DATE_FORMAT(profile.profile_image_updated_at,
@@ -2978,6 +3591,18 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     account = cursor.fetchone()
             if not account or not verify_password(password, account["password_hash"]):
                 self.send_json(401, {"error": "Email or password is incorrect"})
+                return
+            if account["access_status"] == "pending":
+                self.send_json(
+                    403,
+                    {"error": "Your immigration officer access request is waiting for Admin approval"},
+                )
+                return
+            if account["access_status"] == "denied":
+                self.send_json(
+                    403,
+                    {"error": "Your account access has been denied. Contact an Admin for help"},
+                )
                 return
 
             token = secrets.token_urlsafe(32)
@@ -2994,7 +3619,9 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             user = {key: account[key] for key in ("id", "name", "email")}
             user["has_profile_image"] = bool(account["has_profile_image"])
             user["profile_image_version"] = account["profile_image_version"]
-            user["is_admin"] = email in configured_admin_emails()
+            user["role"] = account["role"]
+            user["is_admin"] = account["role"] in {"admin", "officer"}
+            user["is_system_admin"] = account["role"] == "admin"
             self.send_json(
                 200,
                 {"user": user},
@@ -3060,19 +3687,11 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": "Password must be between 10 and 128 characters"})
                 return
 
-            is_admin = email in configured_admin_emails()
-            if account_type == "officer" and not is_admin:
-                self.send_json(
-                    403,
-                    {"error": "This email is not approved for an immigration officer account"},
-                )
-                return
-            if account_type == "student" and is_admin:
-                self.send_json(
-                    400,
-                    {"error": "This email is approved for officer access. Choose Immigration officer."},
-                )
-                return
+            initial_admin_email = os.environ.get(
+                "ORBIT_INITIAL_ADMIN_EMAIL", ""
+            ).strip().lower()
+            role = "admin" if email == initial_admin_email else account_type
+            access_status = "pending" if role == "officer" else "approved"
 
             salt = secrets.token_bytes(16)
             password_digest = hashlib.pbkdf2_hmac(
@@ -3084,10 +3703,11 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     with db.cursor() as cursor:
                         cursor.execute(
                             """
-                            INSERT INTO users (full_name, email, password)
-                            VALUES (%s, %s, %s)
+                            INSERT INTO users
+                                (full_name, email, password, account_role, access_status)
+                            VALUES (%s, %s, %s, %s, %s)
                             """,
-                            (name, email, password_hash),
+                            (name, email, password_hash, role, access_status),
                         )
                         user_id = cursor.lastrowid
             except pymysql.err.IntegrityError:
@@ -3100,7 +3720,10 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     "id": user_id,
                     "name": name,
                     "email": email,
-                    "is_admin": is_admin,
+                    "role": role,
+                    "access_status": access_status,
+                    "is_admin": role in {"admin", "officer"},
+                    "is_system_admin": role == "admin",
                 },
             )
             return

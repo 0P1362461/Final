@@ -3,7 +3,8 @@ import {
   getStudentPaymentInstructionsDownloadUrl,
   uploadDocuments,
 } from "../../api";
-import { Icon } from "../../components/common";
+import { Icon, initialsFor } from "../../components/common";
+import { AssistantCard } from "../assistant/AssistantPages";
 import {
   immigrationTypeChoices,
   newVisaProofCategory,
