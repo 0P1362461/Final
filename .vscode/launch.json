@@ -2,6 +2,16 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "Orbit: Launch Chrome",
+      "type": "chrome",
+      "request": "launch",
+      "preLaunchTask": "Orbit: both servers",
+      "url": "http://127.0.0.1:5173",
+      "runtimeExecutable": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "webRoot": "${workspaceFolder}"
+    },
+
+    {
       "name": "Orbit: Start app",
       "type": "chrome",
       "request": "launch",
