@@ -54,6 +54,14 @@ export const getAdminUsers = async () => {
   return result.users;
 };
 
+export const createAdminUser = async ({ name, email, password }) => {
+  const result = await apiRequest("/api/admin/users", {
+    method: "POST",
+    body: JSON.stringify({ name, email, password }),
+  });
+  return result.user;
+};
+
 export const setAdminUserAccess = (userId, accessStatus) =>
   apiRequest(`/api/admin/users/${userId}/access`, {
     method: "PUT",

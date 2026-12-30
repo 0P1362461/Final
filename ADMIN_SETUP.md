@@ -15,7 +15,9 @@ role selector.
 In the Admin workspace, open **User access** to see accounts and pending officer
 requests. **Allow** grants access and creates the officer table record; **Deny**
 blocks sign-in, revokes active sessions, and removes any officer record. Admin
-accounts cannot be changed from this list. Approved officers can use case
+accounts cannot be changed from this list. Use **Add an Admin** to create a new
+active Admin account with an initial password; share that password with the new
+Admin over a secure channel. Approved officers can use case
 management but cannot manage user access. Officer case access includes viewing
 and downloading students' uploaded immigration documents and private case
 conversations, so approve only authorized staff.

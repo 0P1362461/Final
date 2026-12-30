@@ -1,10 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { getAdminUsers, setAdminUserAccess } from "../../api";
+import { createAdminUser, getAdminUsers, setAdminUserAccess } from "../../api";
 
 export function AdminUserAccessPage() {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyUserId, setBusyUserId] = useState(null);
+  const [creatingAdmin, setCreatingAdmin] = useState(false);
+  const [adminDraft, setAdminDraft] = useState({
+    name: "",
+    email: "",
+    password: "",
+    confirmation: "",
+  });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -14,6 +21,28 @@ export function AdminUserAccessPage() {
       .catch((requestError) => setError(requestError.message))
       .finally(() => setLoading(false));
   }, []);
+
+  const submitNewAdmin = async (event) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    if (adminDraft.password !== adminDraft.confirmation) {
+      setError("Passwords do not match.");
+      return;
+    }
+
+    setCreatingAdmin(true);
+    try {
+      const newAdmin = await createAdminUser(adminDraft);
+      setUsers((currentUsers) => [newAdmin, ...currentUsers]);
+      setAdminDraft({ name: "", email: "", password: "", confirmation: "" });
+      setNotice(`${newAdmin.name} was added as an Admin. Share the initial password securely.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setCreatingAdmin(false);
+    }
+  };
 
   const decideAccess = async (user, accessStatus) => {
     setError("");
@@ -41,10 +70,66 @@ export function AdminUserAccessPage() {
       <div className="page-intro">
         <div className="eyebrow">ADMIN</div>
         <h2>User access</h2>
-        <p>Approve officer requests or allow and deny account access.</p>
+        <p>Create Admin accounts, approve officer requests, or allow and deny account access.</p>
       </div>
       {error && <p className="signup-error" role="alert">{error}</p>}
       {notice && <p className="signup-notice" role="status">{notice}</p>}
+      <section className="card admin-create-admin-card">
+        <h3>Add an Admin</h3>
+        <p>Create an active Admin account with an initial password.</p>
+        <form className="signup-form" onSubmit={submitNewAdmin}>
+          <label htmlFor="new-admin-name">Full name</label>
+          <input
+            id="new-admin-name"
+            name="name"
+            autoComplete="name"
+            required
+            minLength={2}
+            maxLength={80}
+            value={adminDraft.name}
+            onChange={(event) => setAdminDraft((current) => ({ ...current, name: event.target.value }))}
+          />
+          <label htmlFor="new-admin-email">Email address</label>
+          <input
+            id="new-admin-email"
+            name="email"
+            type="email"
+            autoComplete="email"
+            required
+            maxLength={150}
+            value={adminDraft.email}
+            onChange={(event) => setAdminDraft((current) => ({ ...current, email: event.target.value }))}
+          />
+          <label htmlFor="new-admin-password">Initial password</label>
+          <input
+            id="new-admin-password"
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            required
+            minLength={10}
+            maxLength={128}
+            value={adminDraft.password}
+            onChange={(event) => setAdminDraft((current) => ({ ...current, password: event.target.value }))}
+          />
+          <span className="signup-hint">Use at least 10 characters and share the password securely.</span>
+          <label htmlFor="new-admin-confirmation">Confirm initial password</label>
+          <input
+            id="new-admin-confirmation"
+            name="confirmation"
+            type="password"
+            autoComplete="new-password"
+            required
+            minLength={10}
+            maxLength={128}
+            value={adminDraft.confirmation}
+            onChange={(event) => setAdminDraft((current) => ({ ...current, confirmation: event.target.value }))}
+          />
+          <button className="primary-button signup-submit" type="submit" disabled={creatingAdmin || loading}>
+            {creatingAdmin ? "Creating Admin..." : "Create Admin"}
+          </button>
+        </form>
+      </section>
       <section className="card admin-user-access-card" aria-label="User access list">
         {loading ? (
           <p className="document-empty">Loading users...</p>

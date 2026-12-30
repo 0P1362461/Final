@@ -873,6 +873,12 @@ def verify_password(password, stored_hash):
     return hmac.compare_digest(actual_digest, expected_digest)
 
 
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000)
+    return f"pbkdf2_sha256$600000${salt.hex()}${digest.hex()}"
+
+
 def decode_profile_picture(data_url):
     match = re.fullmatch(
         r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]*={0,2})",
@@ -2601,13 +2607,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                         db.rollback()
                         self.send_json(400, {"error": "Choose a password you have not used before"})
                         return
-                    salt = secrets.token_bytes(16)
-                    digest = hashlib.pbkdf2_hmac(
-                        "sha256", new_password.encode("utf-8"), salt, 600_000
-                    )
-                    password_hash = (
-                        f"pbkdf2_sha256$600000${salt.hex()}${digest.hex()}"
-                    )
+                    password_hash = hash_password(new_password)
                     cursor.execute(
                         "UPDATE users SET password = %s WHERE id = %s",
                         (password_hash, user["id"]),
@@ -3260,6 +3260,73 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/api/admin/users":
+            if not self.system_admin_user():
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_json(400, {"error": "Invalid Admin account details"})
+                return
+            if content_length <= 0 or content_length > 16384:
+                self.send_json(400, {"error": "Invalid Admin account details"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self.send_json(400, {"error": "Invalid JSON"})
+                return
+            if not isinstance(payload, dict):
+                self.send_json(400, {"error": "Invalid Admin account details"})
+                return
+
+            name = payload.get("name")
+            email = payload.get("email")
+            password = payload.get("password")
+            if not all(isinstance(value, str) for value in (name, email, password)):
+                self.send_json(400, {"error": "Name, email, and password are required"})
+                return
+            name = name.strip()
+            email = email.strip().lower()
+            if not 2 <= len(name) <= 80:
+                self.send_json(400, {"error": "Name must be between 2 and 80 characters"})
+                return
+            if len(email) > 150 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+                self.send_json(400, {"error": "Enter a valid email address"})
+                return
+            if not 10 <= len(password) <= 128:
+                self.send_json(400, {"error": "Password must be between 10 and 128 characters"})
+                return
+
+            try:
+                with connect_auth_db() as db:
+                    with db.cursor() as cursor:
+                        cursor.execute(
+                            """
+                            INSERT INTO users
+                                (full_name, email, password, account_role, access_status)
+                            VALUES (%s, %s, %s, 'admin', 'approved')
+                            """,
+                            (name, email, hash_password(password)),
+                        )
+                        user_id = cursor.lastrowid
+            except pymysql.err.IntegrityError:
+                self.send_json(409, {"error": "An account with this email already exists"})
+                return
+
+            self.send_json(
+                201,
+                {
+                    "user": {
+                        "id": user_id,
+                        "name": name,
+                        "email": email,
+                        "role": "admin",
+                        "access_status": "approved",
+                    }
+                },
+            )
+            return
         if path == "/api/messages":
             user = self.session_user()
             if not user:
@@ -3693,11 +3760,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             role = "admin" if email == initial_admin_email else account_type
             access_status = "pending" if role == "officer" else "approved"
 
-            salt = secrets.token_bytes(16)
-            password_digest = hashlib.pbkdf2_hmac(
-                "sha256", password.encode("utf-8"), salt, 600_000
-            )
-            password_hash = f"pbkdf2_sha256$600000${salt.hex()}${password_digest.hex()}"
+            password_hash = hash_password(password)
             try:
                 with connect_auth_db() as db:
                     with db.cursor() as cursor:
