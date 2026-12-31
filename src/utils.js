@@ -13,6 +13,10 @@ export function dateFieldValue(date) {
   return `${year}-${month}-${day}`;
 }
 
+export function getDefaultAcademicTerm() {
+  return `Fall ${new Date().getFullYear()}`;
+}
+
 export function visaCaseStatusLabel(status) {
   return visaCaseStatuses.find((item) => item.value === status)?.label || "Documents being prepared";
 }

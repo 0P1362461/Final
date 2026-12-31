@@ -5,6 +5,7 @@ import {
   getStudentPayment,
   getStudentVisaNotifications,
   getStudentVisaProfile,
+  getBrandingAssetUrl,
   getVisaCase,
   markStudentVisaNotificationRead,
   saveStudentVisaProfile,
@@ -14,15 +15,61 @@ import {
   signOut,
 } from "./api";
 import { Sidebar, Header } from "./components/layout/PortalLayout";
+import { OrganizationSupport } from "./components/common";
 import { ProfilePage } from "./features/account/ProfilePage";
 import { VisaProfileForm, Overview, VisaPage } from "./features/visa/VisaPages";
 import { DocumentsPage } from "./features/documents/DocumentsPage";
 import { AdminCasesPage } from "./features/admin/AdminCasesPage";
+import { AdminOverview } from "./features/admin/AdminOverview";
 import { AdminUserAccessPage } from "./features/admin/AdminUserAccessPage";
 import { MessagesPage } from "./features/messages/MessagesPage";
 import { AssistantPage } from "./features/assistant/AssistantPages";
 import { SignupPage, SigninPage } from "./features/auth/AuthPages";
+import { defaultPortalBranding } from "./constants";
 import { firstNameFor } from "./utils";
+
+const white = "#ffffff";
+const darkInk = "#202a3b";
+
+function hexToRgb(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) throw new Error("Portal theme colors must be six-digit hexadecimal colors.");
+  const value = Number.parseInt(match[1], 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+function blendHex(color, target, amount) {
+  const rgb = hexToRgb(color);
+  const targetRgb = hexToRgb(target);
+  return `#${rgb.map((channel, index) => (
+    Math.round(channel * (1 - amount) + targetRgb[index] * amount)
+      .toString(16)
+      .padStart(2, "0")
+  )).join("")}`;
+}
+
+function luminance(hex) {
+  const channels = hexToRgb(hex).map((channel) => {
+    const normalized = channel / 255;
+    return normalized <= 0.04045
+      ? normalized / 12.92
+      : ((normalized + 0.055) / 1.055) ** 2.4;
+  });
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+}
+
+function contrastRatio(first, second) {
+  const values = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
+function readableBrandShade(primary) {
+  let shade = primary;
+  for (let attempt = 0; attempt < 12 && contrastRatio(shade, white) < 4.5; attempt += 1) {
+    shade = blendHex(shade, "#000000", 0.15);
+  }
+  return shade;
+}
 
 export default function App() {
   const [authPage, setAuthPage] = useState(() => {
@@ -53,6 +100,7 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [dbError, setDbError] = useState("");
+  const [portalBranding, setPortalBranding] = useState(defaultPortalBranding);
 
   const loadStudentVisaData = async () => {
     const [profileResult, notifications, payment] = await Promise.all([
@@ -71,10 +119,11 @@ export default function App() {
   useEffect(() => {
     let activeEffect = true;
     getSession()
-      .then(async (sessionUser) => {
+      .then(async ({ user: sessionUser, branding }) => {
         if (!activeEffect) return;
+        setPortalBranding(branding);
         setUser(sessionUser);
-        setActive(sessionUser?.is_system_admin ? "access" : sessionUser?.is_admin ? "admin" : "overview");
+        setActive(sessionUser?.is_system_admin ? "accounts" : sessionUser?.is_admin ? "admin" : "overview");
         const path = window.location.pathname;
         if (sessionUser) {
           if (path === "/signup") {
@@ -129,6 +178,46 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const root = document.documentElement;
+    const primary = portalBranding.primary_color;
+    const accent = portalBranding.accent_color;
+    const darkShade = readableBrandShade(primary);
+    const textColor = contrastRatio(primary, white) >= contrastRatio(primary, darkInk)
+      ? white
+      : darkInk;
+    [
+      ["--teal", primary],
+      ["--teal-button", primary],
+      ["--deep-teal", darkShade],
+      ["--teal-text", darkShade],
+      ["--teal-bright", blendHex(primary, white, 0.28)],
+      ["--teal-tint", blendHex(primary, white, 0.86)],
+      ["--teal-soft", blendHex(primary, white, 0.92)],
+      ["--teal-pale", blendHex(primary, white, 0.96)],
+      ["--teal-border", blendHex(primary, white, 0.78)],
+      ["--primary-foreground", textColor],
+      ["--accent", accent],
+      ["--focus-ring", blendHex(primary, white, 0.46)],
+    ].forEach(([name, value]) => root.style.setProperty(name, value));
+
+    document.title = `${portalBranding.system_name} · International Student Portal`;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", primary);
+    let favicon = document.querySelector('link[data-portal-favicon="true"]');
+    const faviconUrl = getBrandingAssetUrl("favicon", portalBranding.favicon_version);
+    if (faviconUrl) {
+      if (!favicon) {
+        favicon = document.createElement("link");
+        favicon.rel = "icon";
+        favicon.dataset.portalFavicon = "true";
+        document.head.append(favicon);
+      }
+      favicon.href = faviconUrl;
+    } else {
+      favicon?.remove();
+    }
+  }, [portalBranding]);
+
+  useEffect(() => {
     const syncPath = () => {
       const path = window.location.pathname;
       if (path === "/signup") setAuthPage("signup");
@@ -157,7 +246,7 @@ export default function App() {
   };
   const finishSignin = async (signedInUser) => {
     setUser(signedInUser);
-    setActive(signedInUser.is_system_admin ? "access" : signedInUser.is_admin ? "admin" : "overview");
+    setActive(signedInUser.is_system_admin ? "accounts" : signedInUser.is_admin ? "admin" : "overview");
     setVisaProfile(null);
     setVisaProfileLoaded(Boolean(signedInUser.is_admin));
     setVisaProfileEditing(false);
@@ -280,11 +369,24 @@ export default function App() {
     return <main className="signup-page"><p className="signup-loading">Checking your account...</p></main>;
   }
   if (authPage === "signup") {
-    return <SignupPage onSignIn={openSignin} onSuccess={finishSignup} />;
+    return (
+      <SignupPage
+        systemName={portalBranding.system_name}
+        logoVersion={portalBranding.logo_version}
+        support={portalBranding}
+        onSignIn={openSignin}
+        onSuccess={finishSignup}
+      />
+    );
   }
   if (authPage === "signin" || !user) {
     return (
       <SigninPage
+        systemName={portalBranding.system_name}
+        logoVersion={portalBranding.logo_version}
+        signInHeading={portalBranding.sign_in_heading}
+        signInMessage={portalBranding.sign_in_message}
+        support={portalBranding}
         initialEmail={signupEmail}
         notice={signinNotice}
         error={authError}
@@ -311,6 +413,9 @@ export default function App() {
   if (!user.is_admin && (!visaProfile || visaProfileEditing)) {
     return (
       <VisaProfileForm
+        systemName={portalBranding.system_name}
+        logoVersion={portalBranding.logo_version}
+        support={portalBranding}
         user={user}
         initialProfile={visaProfile}
         availableChannels={availableNotificationChannels}
@@ -341,42 +446,86 @@ export default function App() {
   const openMessage = () => navigate("messages");
   const titles = {
     overview: user.is_system_admin
-      ? ["Admin overview", "A quick starting point for account access."]
+      ? ["Admin overview", "Manage your organization’s portal from one place."]
       : ["Your dashboard", "A little peace of mind for the journey ahead."],
     visa: ["Visa tracker", "Stay in the know, every step of the way."],
     documents: ["Documents", "Upload and manage your immigration paperwork."],
-    messages: ["Messages", "Stay connected with your immigration officer."],
+    messages: [
+      "Messages",
+      user.is_system_admin
+        ? "Manage private conversations with students and immigration officers."
+        : "Stay connected with your immigration officer.",
+    ],
     assistant: ["AI assistant", "A friendly guide to help you find your way."],
     profile: ["Profile & settings", "Manage your personal information and account security."],
     admin: ["Case management", "Manage visa applications, documents, and student concerns."],
-    access: ["User access", "Review officer requests and control account access."],
+    accounts: ["Accounts", "Review student and immigration officer account access."],
+    "add-admin": ["Add an Admin", "Create an active Admin account for this organization."],
+    branding: ["Organization branding", "Update the university name and customize the organization’s portal branding."],
   };
   const [title, subtitle] = titles[active];
   const unreadCount = messages.filter((message) => message.unread).length;
   return (
     <div className="app-shell">
-      <Sidebar active={active} navigate={navigate} mobileOpen={mobileOpen} closeMobile={() => setMobileOpen(false)} unreadCount={unreadCount} user={user} onSignOut={handleSignOut} />
+      <Sidebar active={active} navigate={navigate} mobileOpen={mobileOpen} closeMobile={() => setMobileOpen(false)} unreadCount={unreadCount} user={user} onSignOut={handleSignOut} systemName={portalBranding.system_name} logoVersion={portalBranding.logo_version} />
       <main className="main-panel">
         <Header title={title} subtitle={subtitle} onMenu={() => setMobileOpen(true)} onNotify={() => setShowNotifications((shown) => !shown)} showNotifications={showNotifications} user={user} onProfile={() => navigate("profile")} visaNotifications={visaNotifications} onReadVisaNotification={markVisaNotificationRead} />
         <div className={`page-content page-${active}`}>
           {dbError && <div className="db-error db-error-banner" role="alert"><strong>Database unavailable:</strong> {dbError}</div>}
           {active === "overview" && user.is_system_admin && (
-            <section className="card">
-              <div className="eyebrow">ADMIN WORKSPACE</div>
-              <h2>Welcome, {firstName}</h2>
-              <p>Review officer requests and manage account access from User access.</p>
-              <button className="primary-button" type="button" onClick={() => navigate("access")}>Open user access</button>
-            </section>
+            <AdminOverview
+              firstName={firstName}
+              organizationName={user.university_name}
+              systemName={portalBranding.system_name}
+              navigate={navigate}
+            />
           )}
-          {active === "overview" && !user.is_system_admin && <Overview navigate={navigate} messages={messages} openMessage={openMessage} firstName={firstName} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} />}
+          {active === "overview" && !user.is_system_admin && (
+            <Overview
+              navigate={navigate}
+              messages={messages}
+              openMessage={openMessage}
+              firstName={firstName}
+              universityName={user.university_name || "Northbridge University"}
+              profileOrganization={user.university}
+              profileSubtitle={user.program}
+              isImmigrationOfficer={user.is_admin && !user.is_system_admin}
+              programStartDate={user.program_start_date}
+              visaCase={visaCase}
+              visaProfile={visaProfile}
+              studentPayment={studentPayment}
+              onUploadPaymentReceipt={submitPaymentReceipt}
+            />
+          )}
           {active === "visa" && !user.is_admin && <VisaPage navigate={navigate} visaCase={visaCase} visaProfile={visaProfile} studentPayment={studentPayment} onUploadPaymentReceipt={submitPaymentReceipt} onSaveVisaProfile={submitVisaProfile} savingVisaProfile={savingVisaProfile} visaProfileError={visaProfileError} onEditVisaProfile={() => setVisaProfileEditing(true)} />}
           {active === "documents" && <DocumentsPage onVisaCaseUpdate={setVisaCase} />}
           {active === "admin" && user.is_admin && <AdminCasesPage setMessages={setMessages} />}
-          {active === "access" && user.is_system_admin && <AdminUserAccessPage />}
+          {["accounts", "add-admin", "branding"].includes(active) && user.is_system_admin && <AdminUserAccessPage section={active} universityName={user.university_name} portalBranding={portalBranding} onPortalBrandingUpdate={setPortalBranding} onUniversityNameUpdate={(universityName) => setUser((current) => ({ ...current, university: universityName, university_name: universityName }))} />}
           {active === "messages" && <MessagesPage messages={messages} setMessages={setMessages} user={user} />}
-          {active === "assistant" && <AssistantPage navigate={navigate} firstName={firstName} />}
+          {active === "assistant" && (
+            <AssistantPage
+              systemName={portalBranding.system_name}
+              navigate={navigate}
+              firstName={firstName}
+              user={user}
+              universityName={user.university_name || "Northbridge University"}
+              visaCase={visaCase}
+              visaProfile={visaProfile}
+              studentPayment={studentPayment}
+            />
+          )}
           {active === "profile" && <ProfilePage user={user} onSaveProfile={submitUserProfile} onChangePassword={submitPasswordChange} />}
-          <footer className="page-footer"><span>© 2026 Orbit Student Portal</span><span>Made for wherever you’re going <span className="footer-heart">✦</span></span></footer>
+          <footer className="page-footer">
+            <span>© 2026 {portalBranding.system_name} Student Portal</span>
+            <OrganizationSupport
+              className="page-footer-support"
+              supportName={portalBranding.support_name}
+              supportEmail={portalBranding.support_email}
+              supportPhone={portalBranding.support_phone}
+              supportUrl={portalBranding.support_url}
+            />
+            <span>Made for wherever you’re going <span className="footer-heart">✦</span></span>
+          </footer>
         </div>
       </main>
     </div>

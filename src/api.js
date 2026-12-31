@@ -54,10 +54,10 @@ export const getAdminUsers = async () => {
   return result.users;
 };
 
-export const createAdminUser = async ({ name, email, password }) => {
+export const createAdminUser = async ({ name, email, password, university }) => {
   const result = await apiRequest("/api/admin/users", {
     method: "POST",
-    body: JSON.stringify({ name, email, password }),
+    body: JSON.stringify({ name, email, password, university }),
   });
   return result.user;
 };
@@ -67,6 +67,48 @@ export const setAdminUserAccess = (userId, accessStatus) =>
     method: "PUT",
     body: JSON.stringify({ access_status: accessStatus }),
   });
+
+export const updateAdminUniversityName = (universityName) =>
+  apiRequest("/api/admin/settings/university-name", {
+    method: "PUT",
+    body: JSON.stringify({ university_name: universityName }),
+  });
+
+export const updateAdminPortalBranding = (branding) =>
+  apiRequest("/api/admin/settings/portal-branding", {
+    method: "PUT",
+    body: JSON.stringify(branding),
+  });
+
+const readImageAsDataUrl = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result !== "string") {
+      reject(new Error("Unable to read the selected image."));
+      return;
+    }
+    resolve(reader.result);
+  };
+  reader.onerror = () => reject(reader.error || new Error("Unable to read the selected image."));
+  reader.readAsDataURL(file);
+});
+
+export const uploadAdminBrandingAsset = async (assetKey, file) =>
+  apiRequest("/api/admin/settings/portal-branding/assets", {
+    method: "PUT",
+    body: JSON.stringify({ asset_key: assetKey, file_data_url: await readImageAsDataUrl(file) }),
+  });
+
+export const removeAdminBrandingAsset = (assetKey) =>
+  apiRequest("/api/admin/settings/portal-branding/assets", {
+    method: "PUT",
+    body: JSON.stringify({ asset_key: assetKey, remove: true }),
+  });
+
+export const getBrandingAssetUrl = (assetKey, version) =>
+  version
+    ? `${API_URL}/api/branding/assets/${encodeURIComponent(assetKey)}?v=${encodeURIComponent(version)}`
+    : null;
 
 export const getVisaCase = async () => {
   const result = await apiRequest("/api/visa-case");
@@ -109,15 +151,29 @@ export const markStudentVisaNotificationRead = (notificationId) =>
     method: "PUT",
   });
 
-export const createAccount = ({ name, email, password, accountType }) =>
+export const getAssistantReminders = () =>
+  apiRequest("/api/student/assistant-reminders");
+
+export const saveAssistantReminderPreferences = (preferences) =>
+  apiRequest("/api/student/assistant-reminder-preferences", {
+    method: "PUT",
+    body: JSON.stringify(preferences),
+  });
+
+export const createAccount = ({ name, email, password, university, accountType }) =>
   apiRequest("/api/signup", {
     method: "POST",
-    body: JSON.stringify({ name, email, password, account_type: accountType }),
+    body: JSON.stringify({ name, email, password, university, account_type: accountType }),
   });
 
 export const getSession = async () => {
   const result = await apiRequest("/api/session");
-  return result.user;
+  if (!result.branding) {
+    throw new Error(
+      "The portal branding service is out of date. Restart or redeploy the updated backend, then refresh the page.",
+    );
+  }
+  return result;
 };
 
 export const getProfileAvatarUrl = (version) =>
@@ -153,10 +209,11 @@ export const getDocumentReview = async () => {
   return result.review;
 };
 
-export const uploadDocuments = (category, files) => {
+export const uploadDocuments = (category, files, photoRequirementsConfirmed = false) => {
   const formData = new FormData();
   formData.append("category", category);
   files.forEach((file) => formData.append("files", file));
+  formData.append("photo_requirements_confirmed", String(photoRequirementsConfirmed));
   return apiRequest("/api/documents", {
     method: "POST",
     body: formData,

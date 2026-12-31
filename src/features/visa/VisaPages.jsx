@@ -3,7 +3,7 @@ import {
   getStudentPaymentInstructionsDownloadUrl,
   uploadDocuments,
 } from "../../api";
-import { Icon, initialsFor } from "../../components/common";
+import { Icon, initialsFor, OrganizationSupport, PortalBrand } from "../../components/common";
 import { AssistantCard } from "../assistant/AssistantPages";
 import {
   immigrationTypeChoices,
@@ -32,6 +32,15 @@ export function VisaExpiryBanner({ profile }) {
       </p>
     </div>
   );
+}
+
+function formatStudyStartDate(value) {
+  const [year, month, day] = (value || "2027-09-15").split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
 }
 
 export function VisaSummary({ navigate, visaCase }) {
@@ -201,11 +210,25 @@ export function StudentPaymentPanel({ status, payment, onUploadReceipt }) {
   );
 }
 
-export function Overview({ navigate, messages, openMessage, firstName, visaCase, visaProfile, studentPayment, onUploadPaymentReceipt }) {
+export function Overview({
+  navigate,
+  messages,
+  openMessage,
+  firstName,
+  universityName,
+  profileOrganization,
+  profileSubtitle,
+  isImmigrationOfficer,
+  programStartDate,
+  visaCase,
+  visaProfile,
+  studentPayment,
+  onUploadPaymentReceipt,
+}) {
   return (
     <>
       <div className="welcome-row">
-        <div><div className="eyebrow">SUNDAY, NOVEMBER 22, 2026</div><h2>Good morning, {firstName} <span>✦</span></h2><p>Here’s what’s happening with your journey to Northbridge.</p></div>
+        <div><div className="eyebrow">SUNDAY, NOVEMBER 22, 2026</div><h2>Good morning, {firstName} <span>✦</span></h2><p>Here’s what’s happening with your journey to {universityName}.</p></div>
         <div className="welcome-art" aria-hidden="true"><div className="welcome-sun" /><div className="welcome-hill hill-back" /><div className="welcome-hill hill-front" /><div className="welcome-star">✦</div></div>
       </div>
       <VisaExpiryBanner profile={visaProfile} />
@@ -217,13 +240,25 @@ export function Overview({ navigate, messages, openMessage, firstName, visaCase,
           <MessagesCard messages={messages} navigate={navigate} openMessage={openMessage} />
         </div>
         <div className="dashboard-aside">
-          <AssistantCard navigate={navigate} firstName={firstName} />
+          <AssistantCard
+            navigate={navigate}
+            firstName={firstName}
+            context={{ firstName, universityName, visaCase, visaProfile, studentPayment }}
+          />
           <section className="card next-card">
-            <div className="next-card-icon"><Icon name="pin" size={18} /></div>
-            <div className="eyebrow">YOUR NEXT CHAPTER</div>
-            <h3>Northbridge University</h3>
-            <p>MA International Relations<br />September 15, 2027</p>
-            <div className="next-card-footer"><span><span className="tiny-dot" /> Offer accepted</span><span>View details <Icon name="chevron" size={14} /></span></div>
+            <div className="next-card-icon">
+              <Icon name={isImmigrationOfficer ? "briefcase" : "graduation"} size={18} />
+            </div>
+            <div className="eyebrow">{isImmigrationOfficer ? "YOUR PROFESSIONAL PROFILE" : "YOUR NEXT CHAPTER"}</div>
+            <h3>{profileOrganization || universityName}</h3>
+            {isImmigrationOfficer
+              ? <p>{profileSubtitle || "Position not set"}</p>
+              : <p>{profileSubtitle || "MA International Relations"}<br />{formatStudyStartDate(programStartDate)}</p>}
+            <div className="next-card-footer">
+              <button className="next-card-details" type="button" onClick={() => navigate("profile")}>
+                View details <Icon name="chevron" size={14} />
+              </button>
+            </div>
           </section>
         </div>
       </div>
@@ -380,7 +415,18 @@ export function VisaPage({ navigate, visaCase, visaProfile, studentPayment, onUp
   );
 }
 
-export function VisaProfileForm({ user, initialProfile, availableChannels, saving, error, onSave, onCancel }) {
+export function VisaProfileForm({
+  systemName = "Orbit",
+  logoVersion,
+  support = {},
+  user,
+  initialProfile,
+  availableChannels,
+  saving,
+  error,
+  onSave,
+  onCancel,
+}) {
   const [visaStatus, setVisaStatus] = useState(initialProfile?.visa_status || "active");
   const [immigrationStatusType, setImmigrationStatusType] = useState(initialProfile?.immigration_status_type || "");
   const [immigrationStatusOther, setImmigrationStatusOther] = useState(initialProfile?.immigration_status_other || "");
@@ -408,8 +454,7 @@ export function VisaProfileForm({ user, initialProfile, availableChannels, savin
     <main className="signup-page">
       <section className="signup-card card visa-profile-card">
         <div className="brand signup-brand">
-          <div className="brand-mark"><span /></div>
-          <span>orbit<span className="brand-period">.</span></span>
+          <PortalBrand systemName={systemName} logoVersion={logoVersion} />
         </div>
         <div className="eyebrow">IMMIGRATION STATUS & EXPIRY REMINDERS</div>
         <h1>{initialProfile ? "Update visa details" : "Tell us about your visa"}</h1>
@@ -475,6 +520,13 @@ export function VisaProfileForm({ user, initialProfile, availableChannels, savin
           </button>
         </form>
         {onCancel && <button className="signup-return" type="button" onClick={onCancel}>Cancel</button>}
+        <OrganizationSupport
+          className="auth-support"
+          supportName={support.support_name}
+          supportEmail={support.support_email}
+          supportPhone={support.support_phone}
+          supportUrl={support.support_url}
+        />
       </section>
     </main>
   );

@@ -1,5 +1,5 @@
 import React from "react";
-import { getProfileAvatarUrl } from "../api";
+import { getBrandingAssetUrl, getProfileAvatarUrl } from "../api";
 
 export const icons = {
   home: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>,
@@ -18,6 +18,8 @@ export const icons = {
   close: <><path d="m18 6-12 12M6 6l12 12" /></>,
   pin: <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
   profile: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
+  briefcase: <><rect x="3" y="7" width="18" height="14" rx="2" /><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18M10 12v2h4v-2" /></>,
+  graduation: <><path d="m2 10 10-5 10 5-10 5-10-5Z" /><path d="M6 12v5c3.5 2.5 8.5 2.5 12 0v-5M22 10v6" /></>,
   logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" /></>,
 };
 
@@ -37,6 +39,36 @@ export function Icon({ name, size = 20, className = "" }) {
     >
       {icons[name]}
     </svg>
+  );
+}
+
+export function PortalBrand({ systemName = "Orbit", logoVersion }) {
+  const logoUrl = getBrandingAssetUrl("logo", logoVersion);
+  return logoUrl
+    ? <img className="brand-logo" src={logoUrl} alt={systemName} />
+    : (
+      <>
+        <div className="brand-mark"><span /></div>
+        <span>{systemName}<span className="brand-period">.</span></span>
+      </>
+    );
+}
+
+export function OrganizationSupport({
+  className = "",
+  supportName,
+  supportEmail,
+  supportPhone,
+  supportUrl,
+}) {
+  if (!supportName && !supportEmail && !supportPhone && !supportUrl) return null;
+  return (
+    <div className={`organization-support ${className}`}>
+      {supportName && <strong>{supportName}</strong>}
+      {supportEmail && <a href={`mailto:${supportEmail}`}>{supportEmail}</a>}
+      {supportPhone && <a href={`tel:${supportPhone}`}>{supportPhone}</a>}
+      {supportUrl && <a href={supportUrl} target="_blank" rel="noreferrer">Website</a>}
+    </div>
   );
 }
 

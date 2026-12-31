@@ -1,10 +1,11 @@
 import React, { useState } from "react";
 import { createAccount, signIn } from "../../api";
-import { Icon } from "../../components/common";
+import { Icon, OrganizationSupport, PortalBrand } from "../../components/common";
 
-export function SignupPage({ onSignIn, onSuccess }) {
+export function SignupPage({ systemName = "Orbit", logoVersion, support = {}, onSignIn, onSuccess }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [university, setUniversity] = useState("");
   const [accountType, setAccountType] = useState("student");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -21,7 +22,7 @@ export function SignupPage({ onSignIn, onSuccess }) {
 
     setSubmitting(true);
     try {
-      const account = await createAccount({ name, email, password, accountType });
+      const account = await createAccount({ name, email, password, university, accountType });
       onSuccess(account);
     } catch (requestError) {
       setError(requestError.message);
@@ -34,8 +35,7 @@ export function SignupPage({ onSignIn, onSuccess }) {
     <main className="signup-page">
       <section className="signup-card card">
         <div className="brand signup-brand">
-          <div className="brand-mark"><span /></div>
-          <span>orbit<span className="brand-period">.</span></span>
+          <PortalBrand systemName={systemName} logoVersion={logoVersion} />
         </div>
         <div className="eyebrow">{accountType === "officer" ? "IMMIGRATION OFFICER ACCESS" : "YOUR STUDENT JOURNEY STARTS HERE"}</div>
         <h1>Create your account</h1>
@@ -77,23 +77,43 @@ export function SignupPage({ onSignIn, onSuccess }) {
           <input id="signup-name" name="name" autoComplete="name" required minLength={2} maxLength={80} value={name} onChange={(event) => setName(event.target.value)} />
           <label htmlFor="signup-email">Email address</label>
           <input id="signup-email" name="email" type="email" autoComplete="email" required maxLength={150} value={email} onChange={(event) => setEmail(event.target.value)} />
+          <label htmlFor="signup-university">University name</label>
+          <input id="signup-university" name="university" autoComplete="organization" required minLength={2} maxLength={150} value={university} onChange={(event) => setUniversity(event.target.value)} />
           <label htmlFor="signup-password">Password</label>
-          <input id="signup-password" name="password" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
-          <span className="signup-hint">Use at least 10 characters.</span>
+          <input id="signup-password" name="password" type="password" autoComplete="new-password" required minLength={6} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
+          <span className="signup-hint">Use at least 6 characters.</span>
           <label htmlFor="signup-confirm">Confirm password</label>
-          <input id="signup-confirm" name="confirm-password" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} />
+          <input id="signup-confirm" name="confirm-password" type="password" autoComplete="new-password" required minLength={6} maxLength={128} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} />
           {error && <p className="signup-error" role="alert">{error}</p>}
           <button className="primary-button signup-submit" type="submit" disabled={submitting}>
             {submitting ? "Creating account..." : "Create account"} <Icon name="arrow" size={16} />
           </button>
         </form>
         <button className="signup-return" onClick={() => onSignIn({ email })}>Already have an account? Sign in</button>
+        <OrganizationSupport
+          className="auth-support"
+          supportName={support.support_name}
+          supportEmail={support.support_email}
+          supportPhone={support.support_phone}
+          supportUrl={support.support_url}
+        />
       </section>
     </main>
   );
 }
 
-export function SigninPage({ initialEmail, notice, error: serverError, onSuccess, onSignup }) {
+export function SigninPage({
+  systemName = "Orbit",
+  logoVersion,
+  signInHeading,
+  signInMessage,
+  support = {},
+  initialEmail,
+  notice,
+  error: serverError,
+  onSuccess,
+  onSignup,
+}) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -117,12 +137,11 @@ export function SigninPage({ initialEmail, notice, error: serverError, onSuccess
     <main className="signup-page">
       <section className="signup-card card">
         <div className="brand signup-brand">
-          <div className="brand-mark"><span /></div>
-          <span>orbit<span className="brand-period">.</span></span>
+          <PortalBrand systemName={systemName} logoVersion={logoVersion} />
         </div>
         <div className="eyebrow">WELCOME BACK</div>
-        <h1>Sign in to Orbit</h1>
-        <p className="signup-intro">Sign in with your email and password. Your account role is applied automatically.</p>
+        <h1>{signInHeading || `Sign in to ${systemName}`}</h1>
+        {signInMessage && <p className="signup-intro">{signInMessage}</p>}
         {notice && <p className="signup-notice" role="status">{notice}</p>}
         {serverError && <p className="signup-error" role="alert">{serverError}</p>}
         <form className="signup-form" onSubmit={submit}>
@@ -135,7 +154,14 @@ export function SigninPage({ initialEmail, notice, error: serverError, onSuccess
             {submitting ? "Signing in..." : "Sign in"} <Icon name="arrow" size={16} />
           </button>
         </form>
-        <button className="signup-return" onClick={onSignup}>New to Orbit? Create an account</button>
+        <button className="signup-return" onClick={onSignup}>New to {systemName}? Create an account</button>
+        <OrganizationSupport
+          className="auth-support"
+          supportName={support.support_name}
+          supportEmail={support.support_email}
+          supportPhone={support.support_phone}
+          supportUrl={support.support_url}
+        />
       </section>
     </main>
   );

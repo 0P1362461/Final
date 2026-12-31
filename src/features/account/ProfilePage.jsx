@@ -1,10 +1,19 @@
 import React, { useState } from "react";
 import { Icon, initialsFor } from "../../components/common";
 import { getProfileAvatarUrl } from "../../api";
-import { readImageAsDataUrl } from "../../utils";
+import { getDefaultAcademicTerm, readImageAsDataUrl } from "../../utils";
 
 export function ProfilePage({ user, onSaveProfile, onChangePassword }) {
+  const isImmigrationOfficer = user.is_admin && !user.is_system_admin;
   const [name, setName] = useState(user.name);
+  const [university, setUniversity] = useState(user.university || user.university_name || "");
+  const [program, setProgram] = useState(
+    user.program || (user.is_admin ? "" : "MA International Relations"),
+  );
+  const [position, setPosition] = useState(user.program || "");
+  const [programStartDate, setProgramStartDate] = useState(user.program_start_date || "2027-09-15");
+  const [academicTerm, setAcademicTerm] = useState(user.academic_term || getDefaultAcademicTerm());
+  const [academicTermDirty, setAcademicTermDirty] = useState(false);
   const [picture, setPicture] = useState(null);
   const [picturePreview, setPicturePreview] = useState("");
   const [removePicture, setRemovePicture] = useState(false);
@@ -51,10 +60,28 @@ export function ProfilePage({ user, onSaveProfile, onChangePassword }) {
     try {
       const updatedUser = await onSaveProfile({
         name,
+        ...(user.is_system_admin ? { university } : {}),
+        ...(!user.is_admin
+          ? {
+              university,
+              program,
+              program_start_date: programStartDate,
+              ...(academicTermDirty
+                ? { academic_term: academicTerm.trim() || null }
+                : {}),
+            }
+          : {}),
+        ...(isImmigrationOfficer ? { university, program: position } : {}),
         profile_picture: picture,
         remove_profile_picture: removePicture,
       });
       setName(updatedUser.name);
+      setUniversity(updatedUser.university || updatedUser.university_name || "");
+      setProgram(updatedUser.program || (user.is_admin ? "" : "MA International Relations"));
+      setPosition(updatedUser.program || "");
+      setProgramStartDate(updatedUser.program_start_date || "2027-09-15");
+      setAcademicTerm(updatedUser.academic_term || getDefaultAcademicTerm());
+      setAcademicTermDirty(false);
       setPicture(null);
       setPicturePreview("");
       setRemovePicture(false);
@@ -100,7 +127,7 @@ export function ProfilePage({ user, onSaveProfile, onChangePassword }) {
         <div className="profile-settings-heading">
           <span className="eyebrow">PERSONAL INFORMATION</span>
           <h2>Edit your profile</h2>
-          <p>Update the name and picture shown to your immigration team.</p>
+          <p>Update your personal details and role-specific information.</p>
         </div>
         <form className="profile-settings-form" onSubmit={submitProfile}>
           <div className="profile-picture-control">
@@ -146,6 +173,93 @@ export function ProfilePage({ user, onSaveProfile, onChangePassword }) {
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
+          {user.is_system_admin && (
+            <>
+              <label htmlFor="profile-university">University name</label>
+              <input
+                id="profile-university"
+                autoComplete="organization"
+                minLength={2}
+                maxLength={150}
+                required
+                value={university}
+                onChange={(event) => setUniversity(event.target.value)}
+              />
+              <p className="profile-form-hint">This name is shown throughout the student portal.</p>
+            </>
+          )}
+          {!user.is_admin && (
+            <>
+              <div className="profile-study-heading">
+                <h3>Study details</h3>
+                <p>These details personalize the “Your Next Chapter” card on your overview.</p>
+              </div>
+              <label htmlFor="profile-study-university">University name</label>
+              <input
+                id="profile-study-university"
+                autoComplete="organization"
+                minLength={2}
+                maxLength={150}
+                required
+                value={university}
+                onChange={(event) => setUniversity(event.target.value)}
+              />
+              <label htmlFor="profile-study-program">Program or degree</label>
+              <input
+                id="profile-study-program"
+                maxLength={150}
+                required
+                value={program}
+                onChange={(event) => setProgram(event.target.value)}
+              />
+              <label htmlFor="profile-study-start-date">Program start date</label>
+              <input
+                id="profile-study-start-date"
+                type="date"
+                required
+                value={programStartDate}
+                onChange={(event) => setProgramStartDate(event.target.value)}
+              />
+              <label htmlFor="profile-academic-term">Academic term</label>
+              <input
+                id="profile-academic-term"
+                maxLength={40}
+                value={academicTerm}
+                onChange={(event) => {
+                  setAcademicTerm(event.target.value);
+                  setAcademicTermDirty(true);
+                }}
+              />
+              <p className="profile-form-hint">
+                Shown in the header. Clear and save to use {getDefaultAcademicTerm()} automatically.
+              </p>
+            </>
+          )}
+          {isImmigrationOfficer && (
+            <>
+              <div className="profile-study-heading">
+                <h3>Professional details</h3>
+                <p>Customize the organization and position shown on your officer profile.</p>
+              </div>
+              <label htmlFor="profile-officer-organization">University or organization</label>
+              <input
+                id="profile-officer-organization"
+                autoComplete="organization"
+                minLength={2}
+                maxLength={150}
+                required
+                value={university}
+                onChange={(event) => setUniversity(event.target.value)}
+              />
+              <label htmlFor="profile-officer-position">Position</label>
+              <input
+                id="profile-officer-position"
+                maxLength={150}
+                value={position}
+                onChange={(event) => setPosition(event.target.value)}
+              />
+            </>
+          )}
           <label htmlFor="profile-email">Email address</label>
           <input id="profile-email" type="email" value={user.email} readOnly />
           <p className="profile-form-hint">To change your email address, contact support.</p>
@@ -179,19 +293,19 @@ export function ProfilePage({ user, onSaveProfile, onChangePassword }) {
             id="new-password"
             type="password"
             autoComplete="new-password"
-            minLength={10}
+            minLength={6}
             maxLength={128}
             required
             value={newPassword}
             onChange={(event) => setNewPassword(event.target.value)}
           />
-          <small className="profile-form-hint">Use 10–128 characters.</small>
+          <small className="profile-form-hint">Use 6–128 characters.</small>
           <label htmlFor="confirm-password">Confirm new password</label>
           <input
             id="confirm-password"
             type="password"
             autoComplete="new-password"
-            minLength={10}
+            minLength={6}
             maxLength={128}
             required
             value={confirmPassword}

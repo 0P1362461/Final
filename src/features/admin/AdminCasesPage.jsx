@@ -287,10 +287,14 @@ export function AdminCasesPage({ setMessages }) {
           <div><h2>Document submissions report</h2><p>Count files students uploaded during a selected date range.</p></div>
         </div>
         <form className="submission-report-form" onSubmit={generateSubmissionReport}>
-          <label htmlFor="report-date-from">From</label>
-          <input id="report-date-from" type="date" required value={reportFrom} onChange={(event) => setReportFrom(event.target.value)} />
-          <label htmlFor="report-date-to">To</label>
-          <input id="report-date-to" type="date" required value={reportTo} onChange={(event) => setReportTo(event.target.value)} />
+          <div className="submission-report-date">
+            <label htmlFor="report-date-from">From</label>
+            <input id="report-date-from" type="date" required value={reportFrom} onChange={(event) => setReportFrom(event.target.value)} />
+          </div>
+          <div className="submission-report-date">
+            <label htmlFor="report-date-to">To</label>
+            <input id="report-date-to" type="date" required value={reportTo} onChange={(event) => setReportTo(event.target.value)} />
+          </div>
           <button className="primary-button" type="submit" disabled={loadingReport}>
             {loadingReport ? "Generating..." : "Generate report"}
           </button>

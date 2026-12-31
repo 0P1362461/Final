@@ -1,25 +1,39 @@
 import React from "react";
-import { Icon, UserAvatar } from "../common";
+import { Icon, PortalBrand, UserAvatar } from "../common";
 import { navItems } from "../../constants";
+import { getDefaultAcademicTerm } from "../../utils";
 
-export function Sidebar({ active, navigate, mobileOpen, closeMobile, unreadCount, user, onSignOut }) {
-  const visibleNavItems = user.is_admin
+export function Sidebar({
+  active,
+  navigate,
+  mobileOpen,
+  closeMobile,
+  unreadCount,
+  user,
+  onSignOut,
+  systemName = "Orbit",
+  logoVersion,
+}) {
+  const visibleNavItems = user.is_system_admin
     ? [
-        ...navItems.filter((item) => item.id !== "visa"
-          && (!user.is_system_admin || (item.id !== "documents" && item.id !== "messages"))),
-        ...(!user.is_system_admin ? [{ id: "admin", label: "Case management", icon: "file" }] : []),
-        ...(user.is_system_admin
-          ? [{ id: "access", label: "User access", icon: "profile" }]
-          : []),
+        ...navItems.filter((item) => item.id === "overview"),
+        { id: "accounts", label: "Accounts", icon: "profile" },
+        { id: "add-admin", label: "Add an Admin", icon: "plus" },
+        { id: "branding", label: "Organization branding", icon: "spark" },
+        ...navItems.filter((item) => !["overview", "visa", "documents"].includes(item.id)),
       ]
-    : navItems;
+    : user.is_admin
+      ? [
+          ...navItems.filter((item) => item.id !== "visa"),
+          { id: "admin", label: "Case management", icon: "file" },
+        ]
+      : navItems;
   return (
     <>
       {mobileOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={closeMobile} />}
       <aside className={`sidebar ${mobileOpen ? "sidebar-open" : ""}`}>
         <div className="brand">
-          <div className="brand-mark"><span /></div>
-          <span>orbit<span className="brand-period">.</span></span>
+          <PortalBrand systemName={systemName} logoVersion={logoVersion} />
           <button className="mobile-close" aria-label="Close navigation" onClick={closeMobile}><Icon name="close" /></button>
         </div>
         <div className="workspace-label">
@@ -39,14 +53,6 @@ export function Sidebar({ active, navigate, mobileOpen, closeMobile, unreadCount
           ))}
         </nav>
         <div className="sidebar-bottom">
-          {!user.is_system_admin && (
-            <div className="advisor-card">
-              <div className="advisor-orbit"><Icon name="spark" size={17} /></div>
-              <strong>Here for your journey</strong>
-              <p>Your international student team is just a message away.</p>
-              <button onClick={() => navigate("messages")}>Contact support <Icon name="arrow" size={14} /></button>
-            </div>
-          )}
           <div className="profile-footer">
             <button className="profile-button" onClick={() => navigate("profile")} aria-label={`Open profile settings for ${user.name}`}>
               <UserAvatar user={user} />
@@ -70,12 +76,19 @@ export function Header({ title, subtitle, onMenu, onNotify, showNotifications, u
       <div className="page-heading">
         <h1>{title}</h1>
         <span className={`account-role-badge ${user.is_admin ? "account-role-officer" : "account-role-student"}`}>
-          {user.is_system_admin ? "ADMIN" : user.is_admin ? "IMMIGRATION OFFICER" : "STUDENT"}
+          {user.is_system_admin
+            ? "ADMIN"
+            : (
+                <>
+                  <Icon name={user.is_admin ? "briefcase" : "graduation"} size={11} />
+                  {user.is_admin ? "IMMIGRATION OFFICER" : "STUDENT"}
+                </>
+              )}
         </span>
         {subtitle && <p>{subtitle}</p>}
       </div>
       <div className="topbar-actions">
-        <span className="term-pill"><span /> Fall 2027</span>
+        <span className="term-pill"><span /> {user.academic_term || getDefaultAcademicTerm()}</span>
         {!user.is_admin && (
           <div className="notification-wrap">
             <button className={`icon-button ${showNotifications ? "icon-button-active" : ""}`} aria-label={unreadVisaNotifications ? `Notifications, ${unreadVisaNotifications} unread` : "Notifications"} onClick={onNotify}>

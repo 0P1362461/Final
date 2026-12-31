@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email import policy
 from email.parser import BytesParser
+from email.utils import formataddr
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,10 +40,12 @@ MYSQL_CONFIG = {
     "connect_timeout": 5,
 }
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_PASSPORT_PHOTO_BYTES = 293 * 1024
 MAX_UPLOAD_COUNT = 5
 MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES * MAX_UPLOAD_COUNT + 65536
 MAX_MESSAGE_REQUEST_BYTES = MAX_UPLOAD_BYTES + 65536
 MAX_PAYMENT_REQUEST_BYTES = MAX_UPLOAD_BYTES + 65536
+PASSPORT_PHOTO_CATEGORY = "Two recent passport-size color photos"
 VISA_CASE_STATUSES = {
     "documents_pending",
     "ready_for_submission",
@@ -81,6 +84,9 @@ DOCUMENT_CATEGORIES = {
     "Current immigration status (if in Kenya)",
     "Two recent passport-size color photos",
     "Certified academic certificates (new student)",
+    "Certified academic certificates (internship/research)",
+    "CV (internship/research)",
+    "Research permit (if applicable)",
     "Certified progress report/transcripts (renewal)",
     "Previous student pass (renewal)",
     "Institution registration certificate (new student)",
@@ -105,6 +111,76 @@ def connect_auth_db():
     return pymysql.connect(**MYSQL_CONFIG)
 
 
+DEFAULT_PORTAL_BRANDING = {
+    "system_name": "Orbit",
+    "theme_preset": "default",
+    "primary_color": "#207c75",
+    "accent_color": "#e3a06f",
+    "sign_in_heading": "",
+    "sign_in_message": "Sign in with your email and password. Your account role is applied automatically.",
+    "support_name": "",
+    "support_email": "",
+    "support_phone": "",
+    "support_url": "",
+    "notification_sender_name": "",
+    "notification_footer": "",
+}
+BRANDING_ASSET_LIMITS = {"logo": 2 * 1024 * 1024, "favicon": 512 * 1024}
+PORTAL_THEME_PRESETS = {
+    "default": {"primary_color": "#207c75", "accent_color": "#e3a06f"},
+    "ocean": {"primary_color": "#2563a6", "accent_color": "#53b8c5"},
+    "forest": {"primary_color": "#2f7958", "accent_color": "#d6aa59"},
+    "plum": {"primary_color": "#6b58a6", "accent_color": "#df9d7a"},
+    "sunset": {"primary_color": "#b75a3d", "accent_color": "#e0a04b"},
+}
+
+
+def set_university_name(cursor, university_name):
+    cursor.execute(
+        """
+        INSERT INTO orbit_settings (setting_key, setting_value)
+        VALUES ('university_name', %s)
+        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)
+        """,
+        (university_name,),
+    )
+
+
+def load_portal_branding():
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            setting_keys = tuple(DEFAULT_PORTAL_BRANDING)
+            placeholders = ", ".join(["%s"] * len(setting_keys))
+            cursor.execute(
+                f"""
+                SELECT setting_key, setting_value
+                FROM orbit_settings
+                WHERE setting_key IN ({placeholders})
+                """,
+                setting_keys,
+            )
+            stored_settings = {
+                row["setting_key"]: row["setting_value"] for row in cursor.fetchall()
+            }
+            cursor.execute(
+                """
+                SELECT asset_key,
+                       DATE_FORMAT(updated_at, '%Y%m%d%H%i%s%f') AS version
+                FROM orbit_branding_assets
+                """
+            )
+            asset_versions = {
+                row["asset_key"]: row["version"] for row in cursor.fetchall()
+            }
+    branding = {
+        key: stored_settings.get(key, value)
+        for key, value in DEFAULT_PORTAL_BRANDING.items()
+    }
+    branding["logo_version"] = asset_versions.get("logo")
+    branding["favicon_version"] = asset_versions.get("favicon")
+    return branding
+
+
 def initialize_auth_db():
     with connect_auth_db() as db:
         with db.cursor() as cursor:
@@ -117,16 +193,61 @@ def initialize_auth_db():
                     password VARCHAR(255) NOT NULL,
                     university VARCHAR(150) NOT NULL DEFAULT '',
                     program VARCHAR(150) NOT NULL DEFAULT '',
+                    program_start_date DATE NULL,
+                    academic_term VARCHAR(40) NULL,
                     creted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE KEY users_email_unique (email)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """
             )
-            for column in ("university", "program"):
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_settings (
+                    setting_key VARCHAR(50) NOT NULL PRIMARY KEY,
+                    setting_value TEXT NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
+            cursor.execute("SHOW COLUMNS FROM orbit_settings LIKE 'setting_value'")
+            setting_value_column = cursor.fetchone()
+            if setting_value_column and setting_value_column["Type"].lower().startswith("varchar("):
+                cursor.execute(
+                    "ALTER TABLE orbit_settings MODIFY setting_value TEXT NOT NULL"
+                )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_branding_assets (
+                    asset_key VARCHAR(16) NOT NULL PRIMARY KEY,
+                    media_type VARCHAR(30) NOT NULL,
+                    file_data MEDIUMBLOB NOT NULL,
+                    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+                        ON UPDATE CURRENT_TIMESTAMP(6)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
+            cursor.execute(
+                """
+                INSERT IGNORE INTO orbit_settings (setting_key, setting_value)
+                VALUES ('university_name', 'Northbridge University')
+                """
+            )
+            cursor.executemany(
+                """
+                INSERT IGNORE INTO orbit_settings (setting_key, setting_value)
+                VALUES (%s, %s)
+                """,
+                tuple(DEFAULT_PORTAL_BRANDING.items()),
+            )
+            for column, definition in (
+                ("university", "VARCHAR(150) NOT NULL DEFAULT ''"),
+                ("program", "VARCHAR(150) NOT NULL DEFAULT ''"),
+                ("program_start_date", "DATE NULL"),
+                ("academic_term", "VARCHAR(40) NULL"),
+            ):
                 cursor.execute(f"SHOW COLUMNS FROM users LIKE '{column}'")
                 if cursor.fetchone() is None:
                     cursor.execute(
-                        f"ALTER TABLE users ADD COLUMN {column} VARCHAR(150) NOT NULL DEFAULT ''"
+                        f"ALTER TABLE users ADD COLUMN {column} {definition}"
                     )
             for column, definition in (
                 ("account_role", "VARCHAR(20) NOT NULL DEFAULT 'student'"),
@@ -548,6 +669,48 @@ def initialize_portal_db():
                 """
             )
             cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_assistant_reminder_preferences (
+                    user_id INT NOT NULL PRIMARY KEY,
+                    enabled TINYINT(1) NOT NULL DEFAULT 0,
+                    notify_email TINYINT(1) NOT NULL DEFAULT 0,
+                    notify_sms TINYINT(1) NOT NULL DEFAULT 0,
+                    notify_whatsapp TINYINT(1) NOT NULL DEFAULT 0,
+                    phone_number VARCHAR(20) NULL,
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        ON UPDATE CURRENT_TIMESTAMP,
+                    CONSTRAINT orbit_assistant_reminder_preferences_user_fk
+                        FOREIGN KEY (user_id) REFERENCES users(id)
+                        ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orbit_assistant_reminder_deliveries (
+                    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    user_id INT NOT NULL,
+                    reminder_date DATE NOT NULL,
+                    channel ENUM('email', 'sms', 'whatsapp') NOT NULL,
+                    body TEXT NOT NULL,
+                    status ENUM('pending', 'sent', 'failed', 'cancelled') NOT NULL
+                        DEFAULT 'pending',
+                    attempt_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+                    next_attempt_at DATETIME NULL,
+                    last_error VARCHAR(1000) NULL,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    sent_at DATETIME NULL,
+                    UNIQUE KEY orbit_assistant_reminder_daily_idx
+                        (user_id, reminder_date, channel),
+                    KEY orbit_assistant_reminder_dispatch_idx
+                        (channel, status, next_attempt_at),
+                    CONSTRAINT orbit_assistant_reminder_deliveries_user_fk
+                        FOREIGN KEY (user_id) REFERENCES users(id)
+                        ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """
+            )
+            cursor.execute(
                 "SELECT 1 FROM orbit_migrations WHERE migration_key = %s",
                 ("sqlite_portal_to_mysql_v1",),
             )
@@ -963,16 +1126,49 @@ def notification_channel_configured(channel):
     return channel == "in_app"
 
 
-def send_expiry_email(recipient, body):
+def assistant_reminder_channel_configured(channel):
+    if channel == "whatsapp":
+        required = (
+            "ORBIT_META_GRAPH_VERSION",
+            "ORBIT_META_WHATSAPP_TOKEN",
+            "ORBIT_META_WHATSAPP_PHONE_NUMBER_ID",
+            "ORBIT_META_WHATSAPP_REMINDER_TEMPLATE_NAME",
+        )
+        return all(os.environ.get(name, "").strip() for name in required)
+    return notification_channel_configured(channel)
+
+
+def send_notification_email(recipient, subject, body):
     host = os.environ["ORBIT_SMTP_HOST"].strip()
     sender = os.environ["ORBIT_SMTP_FROM"].strip()
     port = int(os.environ.get("ORBIT_SMTP_PORT", "587"))
     username = os.environ.get("ORBIT_SMTP_USERNAME", "").strip()
     password = os.environ.get("ORBIT_SMTP_PASSWORD", "")
+    branding = load_portal_branding()
+    display_name = branding["notification_sender_name"].strip() or branding["system_name"]
+    footer_lines = [branding["notification_footer"].strip()]
+    contact_details = [
+        detail
+        for detail in (
+            branding["support_email"].strip(),
+            branding["support_phone"].strip(),
+            branding["support_url"].strip(),
+        )
+        if detail
+    ]
+    if contact_details:
+        footer_lines.append(f"Contact {branding['support_name'].strip() or branding['system_name']}:")
+        footer_lines.extend(contact_details)
+    footer = "\n".join(line for line in footer_lines if line)
+    if footer:
+        body = f"{body.rstrip()}\n\n{footer}"
+
     message = EmailMessage()
-    message["Subject"] = "Kenya Student Pass expiry reminder"
-    message["From"] = sender
+    message["Subject"] = f"{branding['system_name']}: {subject}"
+    message["From"] = formataddr((display_name, sender))
     message["To"] = recipient
+    if branding["support_email"]:
+        message["Reply-To"] = branding["support_email"]
     message.set_content(body)
     if port == 465:
         with smtplib.SMTP_SSL(host, port, timeout=15, context=ssl.create_default_context()) as client:
@@ -985,6 +1181,14 @@ def send_expiry_email(recipient, body):
             if username:
                 client.login(username, password)
             client.send_message(message)
+
+
+def send_expiry_email(recipient, body):
+    send_notification_email(recipient, "Kenya Student Pass expiry reminder", body)
+
+
+def send_assistant_reminder_email(recipient, body):
+    send_notification_email(recipient, "Reminder", body)
 
 
 def send_expiry_sms(phone_number, body):
@@ -1050,6 +1254,42 @@ def send_expiry_whatsapp(phone_number, expiry_date, body):
         raise RuntimeError("Meta WhatsApp did not accept the template message")
 
 
+def send_assistant_reminder_whatsapp(phone_number, body):
+    version = os.environ["ORBIT_META_GRAPH_VERSION"].strip()
+    phone_number_id = os.environ["ORBIT_META_WHATSAPP_PHONE_NUMBER_ID"].strip()
+    template_name = os.environ["ORBIT_META_WHATSAPP_REMINDER_TEMPLATE_NAME"].strip()
+    language = os.environ.get("ORBIT_META_WHATSAPP_REMINDER_TEMPLATE_LANGUAGE", "en_US").strip()
+    token = os.environ["ORBIT_META_WHATSAPP_TOKEN"].strip()
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": phone_number.lstrip("+"),
+        "type": "template",
+        "template": {
+            "name": template_name,
+            "language": {"code": language},
+            "components": [
+                {
+                    "type": "body",
+                    "parameters": [{"type": "text", "text": body}],
+                }
+            ],
+        },
+    }
+    request = urllib.request.Request(
+        f"https://graph.facebook.com/{version}/{phone_number_id}/messages",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("messages"):
+        raise RuntimeError("Meta WhatsApp did not accept the reminder template")
+
+
 def expiry_reminder_body(expiry_date, remaining_days):
     formatted_date = expiry_date.strftime("%d %B %Y")
     if remaining_days < 0:
@@ -1068,6 +1308,158 @@ def expiry_reminder_body(expiry_date, remaining_days):
         f"({remaining_days} days remaining). Please prepare for renewal and "
         "contact the immigration office if you need assistance."
     )
+
+
+def load_assistant_reminders(user_id):
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT u.full_name, u.university,
+                       c.status AS case_status,
+                       p.visa_expiry_date,
+                       (SELECT COUNT(*) FROM orbit_documents d
+                        WHERE d.user_id = u.id) AS document_count,
+                       r.status AS document_review_status,
+                       i.user_id AS payment_instructions_user_id,
+                       receipt.user_id AS payment_receipt_user_id,
+                       (receipt.uploaded_at < i.updated_at)
+                           AS payment_receipt_needs_reupload
+                FROM users u
+                LEFT JOIN orbit_visa_cases c ON c.user_id = u.id
+                LEFT JOIN orbit_student_visa_profiles p ON p.user_id = u.id
+                LEFT JOIN orbit_document_reviews r ON r.user_id = u.id
+                LEFT JOIN orbit_visa_payment_instructions i ON i.user_id = u.id
+                LEFT JOIN orbit_visa_payment_receipts receipt ON receipt.user_id = u.id
+                WHERE u.id = %s
+                """,
+                (user_id,),
+            )
+            account = cursor.fetchone()
+
+    if not account:
+        return []
+
+    today = kenya_today()
+    name_parts = (account["full_name"] or "").strip().split()
+    first_name = name_parts[0] if name_parts else "there"
+    university = (account["university"] or "").strip() or "your university"
+    reminders = []
+    if not account["visa_expiry_date"]:
+        reminders.append(
+            {
+                "key": "incomplete_visa_profile",
+                "title": "Complete your visa profile",
+                "body": (
+                    f"Hi {first_name}, add your current pass type and expiry date "
+                    "so Orbit can keep your visa tracker and reminders up to date."
+                ),
+                "section": "visa",
+            }
+        )
+
+    if not account["document_count"]:
+        reminders.append(
+            {
+                "key": "documents_missing",
+                "title": "Upload your required documents",
+                "body": (
+                    f"Your {university} application has no documents uploaded yet. "
+                    "Review the checklist and upload the documents requested by your institution."
+                ),
+                "section": "documents",
+            }
+        )
+    elif account["document_review_status"] == "action_required":
+        reminders.append(
+            {
+                "key": "documents_action_required",
+                "title": "Documents need your attention",
+                "body": (
+                    "The immigration team requested additional or replacement documents. "
+                    "Review the feedback and upload the requested files."
+                ),
+                "section": "documents",
+            }
+        )
+
+    if account["case_status"] == "action_required":
+        reminders.append(
+            {
+                "key": "application_action_required",
+                "title": "Your application needs attention",
+                "body": "Open your visa tracker to review the latest application update.",
+                "section": "visa",
+            }
+        )
+
+    expiry_date = account["visa_expiry_date"]
+    if expiry_date and expiry_date <= today + timedelta(days=60):
+        remaining_days = (expiry_date - today).days
+        if remaining_days < 0:
+            expiry_message = (
+                f"Your pass expired on {expiry_date.strftime('%d %B %Y')}. "
+                "Contact the immigration team to confirm your next steps."
+            )
+        elif remaining_days == 0:
+            expiry_message = "Your pass expires today. Contact the immigration team to confirm your next steps."
+        else:
+            expiry_message = (
+                f"Your pass expires on {expiry_date.strftime('%d %B %Y')} "
+                f"({remaining_days} days from today). Plan your renewal and ask your "
+                "immigration team if you need help."
+            )
+        reminders.append(
+            {
+                "key": "visa_expiry_approaching",
+                "title": "Your pass expiry is approaching",
+                "body": expiry_message,
+                "section": "visa",
+            }
+        )
+
+    payment_needs_action = (
+        account["case_status"] == "approved"
+        and account["payment_instructions_user_id"] is not None
+        and (
+            account["payment_receipt_user_id"] is None
+            or account["payment_receipt_needs_reupload"]
+        )
+    )
+    if payment_needs_action:
+        reminders.append(
+            {
+                "key": "payment_action_pending",
+                "title": "Payment receipt needed",
+                "body": (
+                    "Payment instructions are available, but a receipt is missing "
+                    "or needs to be replaced. Review the instructions and upload the current receipt."
+                ),
+                "section": "visa",
+            }
+        )
+    return reminders
+
+
+def assistant_reminder_message(first_name, university, reminders):
+    reminder_lines = "\n".join(
+        f"- {reminder['title']}: {reminder['body']}" for reminder in reminders
+    )
+    return (
+        f"Hi {first_name}, here are your current Orbit reminders for "
+        f"{university or 'your university'}:\n\n{reminder_lines}\n\n"
+        "Sign in to Orbit to review the next steps."
+    )
+
+
+def assistant_reminders_for_channel(reminders, channel, visa_notification_preferences):
+    if visa_notification_preferences.get(channel):
+        return [
+            reminder
+            for reminder in reminders
+            if reminder["key"] != "visa_expiry_approaching"
+        ]
+    return reminders
 
 
 def queue_due_visa_notifications():
@@ -1227,11 +1619,214 @@ def dispatch_pending_visa_notifications():
                     )
 
 
+def queue_daily_assistant_reminders():
+    today = kenya_today()
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE orbit_assistant_reminder_deliveries
+                SET status = 'cancelled'
+                WHERE status = 'pending' AND reminder_date < %s
+                """,
+                (today,),
+            )
+            cursor.execute(
+                """
+                SELECT u.id, u.full_name, u.university, p.notify_email,
+                       p.notify_sms, p.notify_whatsapp, p.phone_number,
+                       v.notify_email AS visa_notify_email,
+                       v.notify_sms AS visa_notify_sms,
+                       v.notify_whatsapp AS visa_notify_whatsapp
+                FROM orbit_assistant_reminder_preferences p
+                JOIN users u ON u.id = p.user_id
+                LEFT JOIN orbit_student_visa_profiles v ON v.user_id = u.id
+                WHERE p.enabled = 1 AND u.access_status = 'approved'
+                  AND u.account_role = 'student'
+                  AND (
+                      p.notify_email = 1 OR p.notify_sms = 1
+                      OR p.notify_whatsapp = 1
+                  )
+                """
+            )
+            opted_in_users = cursor.fetchall()
+
+    for user in opted_in_users:
+        reminders = load_assistant_reminders(user["id"])
+        if not reminders:
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE orbit_assistant_reminder_deliveries
+                        SET status = 'cancelled'
+                        WHERE user_id = %s AND reminder_date = %s
+                          AND status = 'pending'
+                        """,
+                        (user["id"], today),
+                    )
+            continue
+
+        first_name_parts = (user["full_name"] or "").strip().split()
+        first_name = first_name_parts[0] if first_name_parts else "there"
+        channels = []
+        if user["notify_email"]:
+            channels.append("email")
+        if user["notify_sms"] and user["phone_number"]:
+            channels.append("sms")
+        if user["notify_whatsapp"] and user["phone_number"]:
+            channels.append("whatsapp")
+        if not channels:
+            continue
+
+        with connect_auth_db() as db:
+            with db.cursor() as cursor:
+                for channel in channels:
+                    channel_reminders = assistant_reminders_for_channel(
+                        reminders,
+                        channel,
+                        {
+                            "email": user["visa_notify_email"],
+                            "sms": user["visa_notify_sms"],
+                            "whatsapp": user["visa_notify_whatsapp"],
+                        },
+                    )
+                    if not channel_reminders:
+                        continue
+                    body = assistant_reminder_message(
+                        first_name, user["university"], channel_reminders
+                    )
+                    cursor.execute(
+                        """
+                        INSERT IGNORE INTO orbit_assistant_reminder_deliveries
+                            (user_id, reminder_date, channel, body, status, next_attempt_at)
+                        VALUES (%s, %s, %s, %s, 'pending', UTC_TIMESTAMP())
+                        """,
+                        (user["id"], today, channel, body),
+                    )
+
+
+def dispatch_pending_assistant_reminders():
+    available_channels = [
+        channel
+        for channel in ("email", "sms", "whatsapp")
+        if assistant_reminder_channel_configured(channel)
+    ]
+    if not available_channels:
+        return
+    today = kenya_today()
+    placeholders = ", ".join(["%s"] * len(available_channels))
+    with connect_auth_db() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                f"""
+                SELECT n.id, n.user_id, n.channel, n.attempt_count,
+                       u.full_name, u.university, u.email, p.phone_number,
+                       v.notify_email AS visa_notify_email,
+                       v.notify_sms AS visa_notify_sms,
+                       v.notify_whatsapp AS visa_notify_whatsapp
+                FROM orbit_assistant_reminder_deliveries n
+                JOIN users u ON u.id = n.user_id
+                JOIN orbit_assistant_reminder_preferences p ON p.user_id = n.user_id
+                LEFT JOIN orbit_student_visa_profiles v ON v.user_id = u.id
+                WHERE n.status = 'pending'
+                  AND n.reminder_date = %s
+                  AND n.next_attempt_at <= UTC_TIMESTAMP()
+                  AND n.channel IN ({placeholders})
+                  AND p.enabled = 1
+                  AND u.access_status = 'approved'
+                  AND u.account_role = 'student'
+                  AND (
+                      (n.channel = 'email' AND p.notify_email = 1)
+                      OR (n.channel = 'sms' AND p.notify_sms = 1)
+                      OR (n.channel = 'whatsapp' AND p.notify_whatsapp = 1)
+                  )
+                ORDER BY n.id
+                LIMIT 50
+                """,
+                (today, *available_channels),
+            )
+            pending = cursor.fetchall()
+
+    for notification in pending:
+        reminders = load_assistant_reminders(notification["user_id"])
+        reminders = assistant_reminders_for_channel(
+            reminders,
+            notification["channel"],
+            {
+                "email": notification["visa_notify_email"],
+                "sms": notification["visa_notify_sms"],
+                "whatsapp": notification["visa_notify_whatsapp"],
+            },
+        )
+        if not reminders:
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE orbit_assistant_reminder_deliveries
+                        SET status = 'cancelled'
+                        WHERE id = %s AND status = 'pending'
+                        """,
+                        (notification["id"],),
+                    )
+            continue
+
+        first_name_parts = (notification["full_name"] or "").strip().split()
+        first_name = first_name_parts[0] if first_name_parts else "there"
+        body = assistant_reminder_message(first_name, notification["university"], reminders)
+        try:
+            if notification["channel"] == "email":
+                send_assistant_reminder_email(notification["email"], body)
+            elif notification["channel"] == "sms":
+                send_expiry_sms(notification["phone_number"], body)
+            else:
+                send_assistant_reminder_whatsapp(notification["phone_number"], body)
+        except (
+            OSError,
+            smtplib.SMTPException,
+            urllib.error.URLError,
+            json.JSONDecodeError,
+            RuntimeError,
+            ValueError,
+        ) as error:
+            attempts = notification["attempt_count"] + 1
+            status = "failed" if attempts >= 5 else "pending"
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE orbit_assistant_reminder_deliveries
+                        SET status = %s, attempt_count = %s, last_error = %s,
+                            next_attempt_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR)
+                        WHERE id = %s AND status = 'pending'
+                        """,
+                        (status, attempts, str(error)[:1000], notification["id"]),
+                    )
+            print(
+                f"[Orbit assistant reminders] Delivery failed for notification "
+                f"{notification['id']} ({notification['channel']}), attempt {attempts}: {error}"
+            )
+        else:
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE orbit_assistant_reminder_deliveries
+                        SET status = 'sent', sent_at = UTC_TIMESTAMP(), last_error = NULL
+                        WHERE id = %s AND status = 'pending'
+                        """,
+                        (notification["id"],),
+                    )
+
+
 def visa_notification_worker():
     while True:
         try:
             queue_due_visa_notifications()
             dispatch_pending_visa_notifications()
+            queue_daily_assistant_reminders()
+            dispatch_pending_assistant_reminders()
         except (pymysql.MySQLError, OSError) as error:
             print(f"[Orbit notifications] Scheduler failed: {error}")
         time.sleep(300)
@@ -1258,6 +1853,8 @@ def parse_document_uploads(content_type, body):
 
     category = None
     files = []
+    photo_requirements_confirmed = False
+    photo_confirmation_seen = False
     for part in message.iter_parts():
         if part.get_content_disposition() != "form-data":
             continue
@@ -1270,6 +1867,19 @@ def parse_document_uploads(content_type, body):
                 category = payload.decode("utf-8").strip()
             except UnicodeDecodeError as error:
                 raise UploadValidationError("Invalid document type.") from error
+            continue
+        if field_name == "photo_requirements_confirmed":
+            if photo_confirmation_seen:
+                raise UploadValidationError("Confirm the photo requirements declaration once.")
+            photo_confirmation_seen = True
+            try:
+                payload = part.get_payload(decode=True) or b""
+                confirmation = payload.decode("utf-8").strip()
+            except UnicodeDecodeError as error:
+                raise UploadValidationError("Invalid photo requirements declaration.") from error
+            if confirmation not in {"true", "false"}:
+                raise UploadValidationError("Invalid photo requirements declaration.")
+            photo_requirements_confirmed = confirmation == "true"
             continue
         if field_name != "files":
             continue
@@ -1284,6 +1894,19 @@ def parse_document_uploads(content_type, body):
         raise UploadValidationError("Choose a valid immigration document type.")
     if not files:
         raise UploadValidationError("Choose at least one file to upload.")
+    if category == PASSPORT_PHOTO_CATEGORY:
+        if not photo_requirements_confirmed:
+            raise UploadValidationError(
+                "Confirm the photo requirements declaration before uploading."
+            )
+        if any(
+            uploaded_file["media_type"] != "image/jpeg"
+            or uploaded_file["file_size"] > MAX_PASSPORT_PHOTO_BYTES
+            for uploaded_file in files
+        ):
+            raise UploadValidationError(
+                "Passport photos must be JPEG files no larger than 293 KB each."
+            )
     return category, files
 
 
@@ -1492,6 +2115,11 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     """
                     SELECT users.id, users.full_name, users.email,
                            users.university, users.program,
+                           DATE_FORMAT(users.program_start_date,
+                                       '%%Y-%%m-%%d') AS program_start_date,
+                           users.academic_term,
+                           (SELECT setting_value FROM orbit_settings
+                            WHERE setting_key = 'university_name') AS university_name,
                            CASE
                                WHEN users.account_role = 'admin' THEN 'admin'
                                WHEN officer.user_id IS NOT NULL THEN 'officer'
@@ -1557,6 +2185,38 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        branding_asset_match = re.fullmatch(r"/api/branding/assets/(logo|favicon)", path)
+        if branding_asset_match:
+            asset_key = branding_asset_match.group(1)
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT media_type, file_data
+                        FROM orbit_branding_assets
+                        WHERE asset_key = %s
+                        """,
+                        (asset_key,),
+                    )
+                    asset = cursor.fetchone()
+            if not asset:
+                self.send_json(404, {"error": "Branding image not found"})
+                return
+            data = asset["file_data"]
+            query = parse_qs(urlparse(self.path).query)
+            cache_control = (
+                "public, max-age=31536000, immutable"
+                if query.get("v")
+                else "no-cache"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", asset["media_type"])
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/api/profile/avatar":
             user = self.session_user()
             if not user:
@@ -1586,7 +2246,13 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if path == "/api/session":
-            self.send_json(200, {"user": self.session_user()})
+            self.send_json(
+                200,
+                {
+                    "user": self.session_user(),
+                    "branding": load_portal_branding(),
+                },
+            )
             return
         if path == "/api/student/payment":
             user = self.session_user()
@@ -1786,6 +2452,45 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                         }
                         for row in rows
                     ]
+                },
+            )
+            return
+        if path == "/api/student/assistant-reminders":
+            user = self.session_user()
+            if not user:
+                self.send_json(401, {"error": "Sign in to view your Orbit reminders"})
+                return
+            if user["is_admin"]:
+                self.send_json(403, {"error": "Orbit reminders are for student accounts"})
+                return
+            with connect_auth_db() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT enabled, notify_email, notify_sms, notify_whatsapp,
+                               phone_number
+                        FROM orbit_assistant_reminder_preferences
+                        WHERE user_id = %s
+                        """,
+                        (user["id"],),
+                    )
+                    row = cursor.fetchone()
+            preferences = {
+                "enabled": bool(row and row["enabled"]),
+                "notify_email": bool(row and row["notify_email"]),
+                "notify_sms": bool(row and row["notify_sms"]),
+                "notify_whatsapp": bool(row and row["notify_whatsapp"]),
+                "phone_number": row["phone_number"] if row else "",
+            }
+            self.send_json(
+                200,
+                {
+                    "reminders": load_assistant_reminders(user["id"]),
+                    "preferences": preferences,
+                    "available_channels": {
+                        channel: assistant_reminder_channel_configured(channel)
+                        for channel in ("email", "sms", "whatsapp")
+                    },
                 },
             )
             return
@@ -2378,6 +3083,346 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = urlparse(self.path).path
+        if path == "/api/student/assistant-reminder-preferences":
+            user = self.session_user()
+            if not user:
+                self.send_json(401, {"error": "Sign in to update Orbit reminder preferences"})
+                return
+            if user["is_admin"]:
+                self.send_json(403, {"error": "Orbit reminders are for student accounts"})
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_json(400, {"error": "Invalid Orbit reminder preferences"})
+                return
+            if content_length <= 0 or content_length > 16384:
+                self.send_json(400, {"error": "Invalid Orbit reminder preferences"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self.send_json(400, {"error": "Invalid JSON"})
+                return
+            if not isinstance(payload, dict):
+                self.send_json(400, {"error": "Invalid Orbit reminder preferences"})
+                return
+            enabled = payload.get("enabled")
+            notify_email = payload.get("notify_email")
+            notify_sms = payload.get("notify_sms")
+            notify_whatsapp = payload.get("notify_whatsapp")
+            phone_number = payload.get("phone_number", "")
+            if any(
+                type(value) is not bool
+                for value in (enabled, notify_email, notify_sms, notify_whatsapp)
+            ):
+                self.send_json(400, {"error": "Choose valid Orbit reminder preferences"})
+                return
+            if not isinstance(phone_number, str):
+                self.send_json(400, {"error": "Enter a valid mobile number"})
+                return
+            phone_number = re.sub(r"[\s()-]", "", phone_number.strip())
+            if (enabled and (notify_sms or notify_whatsapp)) or phone_number:
+                if not re.fullmatch(r"\+[1-9]\d{7,14}", phone_number):
+                    self.send_json(
+                        400,
+                        {"error": "Enter a mobile number with country code for SMS or WhatsApp"},
+                    )
+                    return
+
+            with connect_auth_db() as db:
+                db.begin()
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        INSERT INTO orbit_assistant_reminder_preferences
+                            (user_id, enabled, notify_email, notify_sms,
+                             notify_whatsapp, phone_number)
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        ON DUPLICATE KEY UPDATE
+                            enabled = VALUES(enabled),
+                            notify_email = VALUES(notify_email),
+                            notify_sms = VALUES(notify_sms),
+                            notify_whatsapp = VALUES(notify_whatsapp),
+                            phone_number = VALUES(phone_number)
+                        """,
+                        (
+                            user["id"],
+                            enabled,
+                            notify_email,
+                            notify_sms,
+                            notify_whatsapp,
+                            phone_number or None,
+                        ),
+                    )
+                    cursor.execute(
+                        """
+                        UPDATE orbit_assistant_reminder_deliveries
+                        SET status = 'cancelled'
+                        WHERE user_id = %s AND status = 'pending'
+                          AND (
+                              %s = 0
+                              OR (channel = 'email' AND %s = 0)
+                              OR (channel = 'sms' AND %s = 0)
+                              OR (channel = 'whatsapp' AND %s = 0)
+                          )
+                        """,
+                        (
+                            user["id"],
+                            enabled,
+                            notify_email,
+                            notify_sms,
+                            notify_whatsapp,
+                        ),
+                    )
+                db.commit()
+            self.send_json(
+                200,
+                {
+                    "preferences": {
+                        "enabled": enabled,
+                        "notify_email": notify_email,
+                        "notify_sms": notify_sms,
+                        "notify_whatsapp": notify_whatsapp,
+                        "phone_number": phone_number,
+                    },
+                    "available_channels": {
+                        channel: assistant_reminder_channel_configured(channel)
+                        for channel in ("email", "sms", "whatsapp")
+                    },
+                },
+            )
+            return
+        if path == "/api/admin/settings/portal-branding/assets":
+            admin = self.system_admin_user()
+            if not admin:
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_json(400, {"error": "Invalid branding image"})
+                return
+            if content_length <= 0 or content_length > 3 * 1024 * 1024:
+                self.send_json(400, {"error": "Branding images must be 2 MB or smaller"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self.send_json(400, {"error": "Invalid JSON"})
+                return
+            if not isinstance(payload, dict):
+                self.send_json(400, {"error": "Choose a valid branding image"})
+                return
+            asset_key = payload.get("asset_key")
+            remove_asset = payload.get("remove", False)
+            if (
+                not isinstance(asset_key, str)
+                or asset_key not in BRANDING_ASSET_LIMITS
+                or type(remove_asset) is not bool
+            ):
+                self.send_json(400, {"error": "Choose a valid branding image"})
+                return
+            if remove_asset:
+                if payload.get("file_data_url") is not None:
+                    self.send_json(400, {"error": "Choose an image or remove the current image"})
+                    return
+                image_data = None
+                media_type = None
+            else:
+                try:
+                    image_data, media_type = decode_profile_picture(payload.get("file_data_url"))
+                except ValueError as error:
+                    self.send_json(400, {"error": str(error)})
+                    return
+                if len(image_data) > BRANDING_ASSET_LIMITS[asset_key]:
+                    self.send_json(
+                        400,
+                        {"error": f"The {asset_key} image must be {BRANDING_ASSET_LIMITS[asset_key] // 1024} KB or smaller"},
+                    )
+                    return
+
+            with connect_auth_db() as db:
+                db.begin()
+                with db.cursor() as cursor:
+                    if remove_asset:
+                        cursor.execute(
+                            "DELETE FROM orbit_branding_assets WHERE asset_key = %s",
+                            (asset_key,),
+                        )
+                    else:
+                        cursor.execute(
+                            """
+                            INSERT INTO orbit_branding_assets
+                                (asset_key, media_type, file_data, updated_at)
+                            VALUES (%s, %s, %s, UTC_TIMESTAMP(6))
+                            ON DUPLICATE KEY UPDATE
+                                media_type = VALUES(media_type),
+                                file_data = VALUES(file_data),
+                                updated_at = UTC_TIMESTAMP(6)
+                            """,
+                            (asset_key, media_type, image_data),
+                        )
+                db.commit()
+            self.send_json(200, {"branding": load_portal_branding()})
+            return
+        if path == "/api/admin/settings/portal-branding":
+            admin = self.system_admin_user()
+            if not admin:
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_json(400, {"error": "Invalid branding settings"})
+                return
+            if content_length <= 0 or content_length > 16384:
+                self.send_json(400, {"error": "Invalid branding settings"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self.send_json(400, {"error": "Invalid JSON"})
+                return
+            if not isinstance(payload, dict):
+                self.send_json(400, {"error": "Enter valid branding settings"})
+                return
+
+            system_name = payload.get("system_name")
+            theme_preset = payload.get("theme_preset")
+            primary_color = payload.get("primary_color")
+            accent_color = payload.get("accent_color")
+            if not isinstance(system_name, str):
+                self.send_json(400, {"error": "Enter a valid system name"})
+                return
+            system_name = system_name.strip()
+            if (
+                not 2 <= len(system_name) <= 60
+                or any(ord(char) < 32 for char in system_name)
+            ):
+                self.send_json(400, {"error": "System name must be between 2 and 60 characters"})
+                return
+            if not isinstance(theme_preset, str) or theme_preset not in {
+                *PORTAL_THEME_PRESETS,
+                "custom",
+            }:
+                self.send_json(400, {"error": "Choose a valid theme"})
+                return
+            if (
+                not isinstance(primary_color, str)
+                or not re.fullmatch(r"#[0-9a-fA-F]{6}", primary_color)
+                or not isinstance(accent_color, str)
+                or not re.fullmatch(r"#[0-9a-fA-F]{6}", accent_color)
+            ):
+                self.send_json(400, {"error": "Theme colors must be six-digit hexadecimal colors"})
+                return
+            if theme_preset in PORTAL_THEME_PRESETS:
+                primary_color, accent_color = (
+                    PORTAL_THEME_PRESETS[theme_preset]["primary_color"],
+                    PORTAL_THEME_PRESETS[theme_preset]["accent_color"],
+                )
+            branding = {
+                "system_name": system_name,
+                "theme_preset": theme_preset,
+                "primary_color": primary_color.lower(),
+                "accent_color": accent_color.lower(),
+            }
+            text_limits = {
+                "sign_in_heading": 100,
+                "sign_in_message": 500,
+                "support_name": 100,
+                "support_email": 254,
+                "support_phone": 30,
+                "support_url": 500,
+                "notification_sender_name": 100,
+                "notification_footer": 500,
+            }
+            existing_branding = load_portal_branding()
+            for key, maximum_length in text_limits.items():
+                value = payload.get(key, existing_branding[key])
+                if not isinstance(value, str):
+                    self.send_json(400, {"error": f"Enter a valid {key.replace('_', ' ')}"})
+                    return
+                value = value.strip()
+                if (
+                    len(value) > maximum_length
+                    or any(ord(char) < 32 and char not in "\n\t" for char in value)
+                    or (key in {"sign_in_heading", "support_name", "support_email", "support_phone", "support_url", "notification_sender_name"} and "\n" in value)
+                ):
+                    self.send_json(400, {"error": f"Check the {key.replace('_', ' ')} value"})
+                    return
+                branding[key] = value
+            if branding["support_email"] and not re.fullmatch(
+                r"[^@\s]+@[^@\s]+\.[^@\s]+", branding["support_email"]
+            ):
+                self.send_json(400, {"error": "Enter a valid support email"})
+                return
+            if branding["support_phone"] and (
+                not re.fullmatch(r"[+0-9(). -]{6,30}", branding["support_phone"])
+                or sum(char.isdigit() for char in branding["support_phone"]) < 6
+            ):
+                self.send_json(400, {"error": "Enter a valid support phone number"})
+                return
+            if branding["support_url"]:
+                support_url = urlparse(branding["support_url"])
+                if (
+                    support_url.scheme not in {"http", "https"}
+                    or not support_url.netloc
+                    or support_url.username
+                    or support_url.password
+                ):
+                    self.send_json(400, {"error": "Support website must use an http or https URL"})
+                    return
+
+            with connect_auth_db() as db:
+                db.begin()
+                with db.cursor() as cursor:
+                    cursor.executemany(
+                        """
+                        INSERT INTO orbit_settings (setting_key, setting_value)
+                        VALUES (%s, %s)
+                        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)
+                        """,
+                        tuple(branding.items()),
+                    )
+                db.commit()
+            self.send_json(200, {"branding": load_portal_branding()})
+            return
+        if path == "/api/admin/settings/university-name":
+            admin = self.system_admin_user()
+            if not admin:
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_json(400, {"error": "Invalid university settings"})
+                return
+            if content_length <= 0 or content_length > 16384:
+                self.send_json(400, {"error": "Invalid university settings"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self.send_json(400, {"error": "Invalid JSON"})
+                return
+            if not isinstance(payload, dict) or not isinstance(payload.get("university_name"), str):
+                self.send_json(400, {"error": "Enter a valid university name"})
+                return
+            university_name = payload["university_name"].strip()
+            if not 2 <= len(university_name) <= 150:
+                self.send_json(400, {"error": "University name must be between 2 and 150 characters"})
+                return
+
+            with connect_auth_db() as db:
+                db.begin()
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        "UPDATE users SET university = %s WHERE id = %s",
+                        (university_name, admin["id"]),
+                    )
+                    set_university_name(cursor, university_name)
+                db.commit()
+            self.send_json(200, {"university_name": university_name})
+            return
+
         access_match = re.fullmatch(r"/api/admin/users/(\d+)/access", path)
         if access_match:
             admin = self.system_admin_user()
@@ -2487,6 +3532,10 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             name = payload.get("name")
             university = payload.get("university", user["university"])
             program = payload.get("program", user["program"])
+            program_start_date = payload.get(
+                "program_start_date", user["program_start_date"]
+            )
+            academic_term = payload.get("academic_term", user["academic_term"])
             picture_data_url = payload.get("profile_picture")
             remove_picture = payload.get("remove_profile_picture", False)
             if not isinstance(name, str):
@@ -2509,6 +3558,34 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     {"error": f"University and {detail_label} must be 150 characters or fewer"},
                 )
                 return
+            if program_start_date == "":
+                program_start_date = None
+            if program_start_date is not None:
+                if not isinstance(program_start_date, str):
+                    self.send_json(400, {"error": "Enter a valid program start date"})
+                    return
+                try:
+                    program_start_date = datetime.strptime(
+                        program_start_date, "%Y-%m-%d"
+                    ).date()
+                except ValueError:
+                    self.send_json(400, {"error": "Enter a valid program start date"})
+                    return
+            if academic_term is not None:
+                if not isinstance(academic_term, str):
+                    self.send_json(400, {"error": "Enter a valid academic term"})
+                    return
+                academic_term = academic_term.strip()
+                if not academic_term:
+                    academic_term = None
+                elif len(academic_term) > 40 or any(
+                    ord(char) < 32 for char in academic_term
+                ):
+                    self.send_json(
+                        400,
+                        {"error": "Academic term must be 40 characters or fewer"},
+                    )
+                    return
             if type(remove_picture) is not bool:
                 self.send_json(400, {"error": "Choose a valid profile picture setting"})
                 return
@@ -2531,11 +3608,21 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     cursor.execute(
                         """
                         UPDATE users
-                        SET full_name = %s, university = %s, program = %s
+                        SET full_name = %s, university = %s, program = %s,
+                            program_start_date = %s, academic_term = %s
                         WHERE id = %s
                         """,
-                        (name, university, program, user["id"]),
+                        (
+                            name,
+                            university,
+                            program,
+                            program_start_date,
+                            academic_term,
+                            user["id"],
+                        ),
                     )
+                    if user["is_system_admin"]:
+                        set_university_name(cursor, university)
                     if picture_data is not None:
                         cursor.execute(
                             """
@@ -2591,8 +3678,8 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             if not isinstance(current_password, str) or not isinstance(new_password, str):
                 self.send_json(400, {"error": "Enter your current and new passwords"})
                 return
-            if not 10 <= len(new_password) <= 128:
-                self.send_json(400, {"error": "New password must be between 10 and 128 characters"})
+            if not 6 <= len(new_password) <= 128:
+                self.send_json(400, {"error": "New password must be between 6 and 128 characters"})
                 return
             with connect_auth_db() as db:
                 db.begin()
@@ -3283,33 +4370,44 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             name = payload.get("name")
             email = payload.get("email")
             password = payload.get("password")
+            university = payload.get("university")
             if not all(isinstance(value, str) for value in (name, email, password)):
                 self.send_json(400, {"error": "Name, email, and password are required"})
                 return
+            if not isinstance(university, str):
+                self.send_json(400, {"error": "Enter a valid university name"})
+                return
             name = name.strip()
             email = email.strip().lower()
+            university = university.strip()
             if not 2 <= len(name) <= 80:
                 self.send_json(400, {"error": "Name must be between 2 and 80 characters"})
+                return
+            if not 2 <= len(university) <= 150:
+                self.send_json(400, {"error": "University name must be between 2 and 150 characters"})
                 return
             if len(email) > 150 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
                 self.send_json(400, {"error": "Enter a valid email address"})
                 return
-            if not 10 <= len(password) <= 128:
-                self.send_json(400, {"error": "Password must be between 10 and 128 characters"})
+            if not 6 <= len(password) <= 128:
+                self.send_json(400, {"error": "Password must be between 6 and 128 characters"})
                 return
 
             try:
                 with connect_auth_db() as db:
+                    db.begin()
                     with db.cursor() as cursor:
                         cursor.execute(
                             """
                             INSERT INTO users
-                                (full_name, email, password, account_role, access_status)
-                            VALUES (%s, %s, %s, 'admin', 'approved')
+                                (full_name, email, password, university, account_role, access_status)
+                            VALUES (%s, %s, %s, %s, 'admin', 'approved')
                             """,
-                            (name, email, hash_password(password)),
+                            (name, email, hash_password(password), university),
                         )
                         user_id = cursor.lastrowid
+                        set_university_name(cursor, university)
+                    db.commit()
             except pymysql.err.IntegrityError:
                 self.send_json(409, {"error": "An account with this email already exists"})
                 return
@@ -3321,6 +4419,7 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                         "id": user_id,
                         "name": name,
                         "email": email,
+                        "university_name": university,
                         "role": "admin",
                         "access_status": "approved",
                     }
@@ -3642,7 +4741,9 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
                     cursor.execute(
                         """
                         SELECT users.id, users.full_name AS name, users.email,
-                               users.university, users.program,
+                               users.university, users.program, users.academic_term,
+                               (SELECT setting_value FROM orbit_settings
+                                WHERE setting_key = 'university_name') AS university_name,
                                users.account_role AS role, users.access_status,
                                users.password AS password_hash,
                                (profile.profile_image_type IS NOT NULL) AS has_profile_image,
@@ -3687,6 +4788,8 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             user["has_profile_image"] = bool(account["has_profile_image"])
             user["profile_image_version"] = account["profile_image_version"]
             user["role"] = account["role"]
+            user["university_name"] = account["university_name"]
+            user["academic_term"] = account["academic_term"]
             user["is_admin"] = account["role"] in {"admin", "officer"}
             user["is_system_admin"] = account["role"] == "admin"
             self.send_json(
@@ -3734,9 +4837,13 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             name = payload.get("name")
             email = payload.get("email")
             password = payload.get("password")
+            university = payload.get("university")
             account_type = payload.get("account_type", "student")
             if not all(isinstance(value, str) for value in (name, email, password)):
                 self.send_json(400, {"error": "Name, email, and password are required"})
+                return
+            if not isinstance(university, str):
+                self.send_json(400, {"error": "Enter a valid university name"})
                 return
             if not isinstance(account_type, str) or account_type not in {"student", "officer"}:
                 self.send_json(400, {"error": "Choose a valid account type"})
@@ -3744,14 +4851,18 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
 
             name = name.strip()
             email = email.strip().lower()
+            university = university.strip()
             if not 2 <= len(name) <= 80:
                 self.send_json(400, {"error": "Name must be between 2 and 80 characters"})
+                return
+            if not 2 <= len(university) <= 150:
+                self.send_json(400, {"error": "University name must be between 2 and 150 characters"})
                 return
             if len(email) > 150 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
                 self.send_json(400, {"error": "Enter a valid email address"})
                 return
-            if not 10 <= len(password) <= 128:
-                self.send_json(400, {"error": "Password must be between 10 and 128 characters"})
+            if not 6 <= len(password) <= 128:
+                self.send_json(400, {"error": "Password must be between 6 and 128 characters"})
                 return
 
             initial_admin_email = os.environ.get(
@@ -3763,16 +4874,20 @@ class OrbitAPIHandler(BaseHTTPRequestHandler):
             password_hash = hash_password(password)
             try:
                 with connect_auth_db() as db:
+                    db.begin()
                     with db.cursor() as cursor:
                         cursor.execute(
                             """
                             INSERT INTO users
-                                (full_name, email, password, account_role, access_status)
-                            VALUES (%s, %s, %s, %s, %s)
+                                (full_name, email, password, university, account_role, access_status)
+                            VALUES (%s, %s, %s, %s, %s, %s)
                             """,
-                            (name, email, password_hash, role, access_status),
+                            (name, email, password_hash, university, role, access_status),
                         )
                         user_id = cursor.lastrowid
+                        if role == "admin":
+                            set_university_name(cursor, university)
+                    db.commit()
             except pymysql.err.IntegrityError:
                 self.send_json(409, {"error": "An account with this email already exists"})
                 return

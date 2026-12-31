@@ -9,6 +9,32 @@ export const navItems = [
   { id: "profile", label: "Profile", icon: "profile" },
 ];
 
+export const portalThemePresets = {
+  default: { label: "Default · Teal", primary_color: "#207c75", accent_color: "#e3a06f" },
+  ocean: { label: "Ocean", primary_color: "#2563a6", accent_color: "#53b8c5" },
+  forest: { label: "Forest", primary_color: "#2f7958", accent_color: "#d6aa59" },
+  plum: { label: "Plum", primary_color: "#6b58a6", accent_color: "#df9d7a" },
+  sunset: { label: "Sunset", primary_color: "#b75a3d", accent_color: "#e0a04b" },
+  custom: { label: "Custom colors" },
+};
+
+export const defaultPortalBranding = {
+  system_name: "Orbit",
+  theme_preset: "default",
+  primary_color: portalThemePresets.default.primary_color,
+  accent_color: portalThemePresets.default.accent_color,
+  logo_version: null,
+  favicon_version: null,
+  sign_in_heading: "",
+  sign_in_message: "",
+  support_name: "",
+  support_email: "",
+  support_phone: "",
+  support_url: "",
+  notification_sender_name: "",
+  notification_footer: "",
+};
+
 export const visaCaseStatuses = [
   { value: "documents_pending", label: "Documents being prepared" },
   { value: "ready_for_submission", label: "Ready for eCitizen submission" },
@@ -29,10 +55,13 @@ export const immigrationTypeChoices = [
 ];
 
 export const quickQuestions = [
-  "What’s my visa status?",
-  "When should I arrive?",
+  "What’s my application status?",
+  "What should I do next?",
+  "When does my pass expire?",
   "Message my advisor",
 ];
+
+export const passportPhotoCategory = "Two recent passport-size color photos";
 
 export const documentCategories = [
   { value: "Form 30 (institution signed/stamped)", label: "Form 30 (institution signed/stamped)" },
@@ -44,8 +73,11 @@ export const documentCategories = [
   { value: "Parent passport + birth certificate (minor)", label: "Parent passport + birth certificate (minor)" },
   { value: "Applicant passport bio-data page", label: "Applicant passport bio-data page" },
   { value: "Current immigration status (if in Kenya)", label: "Current immigration status (if in Kenya)" },
-  { value: "Two recent passport-size color photos", label: "Two recent passport-size color photos" },
+  { value: passportPhotoCategory, label: passportPhotoCategory },
   { value: "Certified academic certificates (new student)", label: "Certified academic certificates (new student)" },
+  { value: "Certified academic certificates (internship/research)", label: "Certified academic certificates (internship/research)" },
+  { value: "CV (internship/research)", label: "CV (internship/research)" },
+  { value: "Research permit (if applicable)", label: "Research permit (if applicable)" },
   { value: "Certified progress report/transcripts (renewal)", label: "Certified progress report/transcripts (renewal)" },
   { value: "Previous student pass (renewal)", label: "Previous student pass (renewal)" },
   { value: "Institution registration certificate (new student)", label: "Institution registration certificate (new student)" },
@@ -58,28 +90,45 @@ export const documentCategories = [
   { value: "Other supporting document", label: "Other supporting document" },
 ];
 
-export const studentPassChecklist = [
-  "Form 30, completed, signed and stamped by the institution's authorized person",
-  "Signed institutional cover letter to the Director of Immigration Services, stating course and duration",
-  "Signed sponsor commitment letter",
-  "Sponsor's national passport copy",
-  "Proof of funds for self-sponsored students",
-  "Applicant's valid passport bio-data page",
-  "Current immigration status if the applicant is already in Kenya",
-  "Two recent passport-size color photos",
-  "Certified academic certificates for new tertiary/university applicants",
-  "Institution registration certificate for new applications",
-  "Certified progress report/transcripts and previous student pass for renewals",
-  "English translations for documents in other languages",
-  "Police clearance certificate from country of origin, or Kenya Police if resident",
-  "Refugee Affairs clearance for refugees",
-  "For minors: parent consent, parent's passport, and applicant's birth certificate",
-  "For minors who are not boarders: parent's Kenya residence permit",
-  "Official student pass checklist copy",
+export const studentPassRequirements = [
+  "Duly filled, signed, and stamped Form 30 by the institution's authorized personnel (new and renewal cases). Print it at the end of the application. To reprint it, open My Applications.",
+  "Detailed, signed institutional cover letter addressed to the Director of Immigration Services, stating the course and duration (new and renewal cases).",
+  "Signed commitment letter from the sponsor (new and renewal cases).",
+  "Copy of the sponsor's national passport (new and renewal cases).",
+  "Proof of funds for self-sponsored students (new and renewal cases).",
+  "For minors, a parent consent letter (new and renewal cases).",
+  "For minors, a copy of the parent's national passport and the minor's birth certificate as proof of relationship.",
+  "Copy of the applicant's valid national passport bio-data page (new and renewal cases).",
+  "Current immigration status if the applicant is in Kenya (new and renewal cases).",
+  "Two recent passport-size color photos (new and renewal cases).",
+  "Duly certified academic certificates for applicants joining tertiary institutions or universities (new cases).",
+  "Documents in foreign languages translated into English by an embassy, public notary, or authorized/recognized institution.",
+  "Copy of the school's or college's Ministry of Education registration certificate (new cases).",
+  "Clearance letter from the Department of Refugee Affairs for refugees (new and renewal cases).",
+  "Certified progress reports or transcripts from the issuing institution (renewal cases).",
+  "Copy of the student's previously held pass (renewal cases).",
+  "Police Clearance Certificate from the country of origin, or from the Kenya Police Service if resident in Kenya.",
+  "Copy of the official checklist.",
+];
+
+export const internshipResearchPassRequirements = [
+  "Duly filled, signed, and stamped Form 30 by the institution's authorized personnel (new and renewal cases). Print it at the end of the application. To reprint it, open My Applications.",
+  "Detailed, signed institutional cover letter addressed to the Director of Immigration Services, stating the internship or research topic and duration.",
+  "Copy of the applicant's valid national passport bio-data page.",
+  "Current immigration status if the applicant is in Kenya.",
+  "Two recent passport-size color photos.",
+  "Duly certified copies of academic certificates and a CV.",
+  "Documents in foreign languages translated into English by an embassy, public notary, or authorized/recognized institution.",
+  "Copy of the research permit from the National Council for Science and Technology for research programs.",
+  "For a minor who is not a boarder, copy of the parent's Kenya residence permit.",
+  "Police Clearance Certificate from the country of origin, or from the Kenya Police Service if resident in Kenya.",
+  "Copy of the official checklist.",
 ];
 
 export const newVisaProofCategory = "Proof of new visa/pass (student upload)";
 
 export const maxDocumentSize = 8 * 1024 * 1024;
+
+export const maxPassportPhotoSize = 293 * 1024;
 
 export const maxDocumentCount = 5;
