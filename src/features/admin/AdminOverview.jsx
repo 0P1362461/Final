@@ -36,7 +36,7 @@ export function AdminOverview({ firstName, organizationName, systemName, navigat
           <span className="eyebrow">ADMIN WORKSPACE</span>
           <h2>Welcome back, {firstName}</h2>
           <p>
-            Manage {systemName} for {organizationName || "your organization"}—from account access
+            Manage {systemName} for {organizationName || "your organization"} from account access
             to your portal’s look and feel.
           </p>
           <div className="admin-overview-hero-actions">
